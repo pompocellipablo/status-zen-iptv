@@ -907,6 +907,20 @@ export type Database = {
         Args: { p_job_id: string; p_token: string }
         Returns: boolean
       }
+      reconcile_external_previous_due_job: {
+        Args: {
+          p_confirmation: string
+          p_evidence: string
+          p_job_id: string
+          p_order_id: string
+          p_panel_due: string
+        }
+        Returns: Json
+      }
+      reconcile_external_provider_date_job: {
+        Args: { p_job_id: string; p_panel_due: string }
+        Returns: Json
+      }
       record_panel_cancelled_for_manual: {
         Args: {
           p_confirm_text: string
