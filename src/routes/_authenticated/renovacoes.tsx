@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/select";
 import { paginateClients } from "@/lib/client-pagination";
 import { visiblePanelJobs } from "@/lib/panel-job-visibility";
-import { panelRouteForClient,HUMBERTO_OVERDUE_PILOT,broadOverdueEligible,generalZeroActiveEligible } from "@/lib/painel-recarga";
+import { panelRouteForClient,HUMBERTO_OVERDUE_PILOT,broadOverdueEligible,generalZeroActiveEligible,rolloutRenewalIssue } from "@/lib/painel-recarga";
 import { defaultClientSortMode, sortClients, type ClientSortMode } from "@/lib/client-sort";
 import { MessageCircle, MoreHorizontal, RefreshCw, Search, X } from "lucide-react";
 import {
@@ -765,7 +765,7 @@ function Painel() {
 
   const confirmPanelPilot=async (
     client:Client,
-    opts:{months:number;cost:number;paid:number;monthlyCost:number;monthlyPaid:number},
+    opts:{months:number;cost:number;paid:number;monthlyCost:number;monthlyPaid:number;paymentConfirmed?:boolean},
     paidOn?:string,
   )=>{
     if(!isExternalTarget(client,pilotTargetsQuery.data)||!panelRouteForClient(client.server))return;
@@ -844,15 +844,8 @@ function Painel() {
       // again by the Edge Function) and only paid standard accounts.
       const prepaid=!!client.financial_due_date&&client.financial_due_date>client.due_date;
       const paidMonth=opts.months===1&&opts.paid===client.paid&&opts.monthlyPaid===client.paid;
-      const paidPackage=[6,12].includes(opts.months)&&opts.paid>client.paid&&opts.monthlyPaid===0;
+      const paidPackage=[6,12].includes(opts.months)&&opts.paid>0&&opts.monthlyPaid===0&&opts.paymentConfirmed===true;
       const covered=prepaid&&opts.months===1&&opts.paid===0&&opts.monthlyPaid===0;
-      if(isGeneralTarget(client,pilotTargetsQuery.data)
-        &&!pilotTargetsQuery.data?.rolloutTargets.some(t=>t.clientId===client.id
-          &&t.server===client.server&&t.expectedDueDate===client.due_date)
-        &&opts.months!==1){
-        setNotice("Novos pacotes de 6/12 meses precisam de validação própria. Nenhum pedido enviado.");
-        return;
-      }
       if(!isRolloutTarget(client,pilotTargetsQuery.data)
         ||opts.monthlyCost!==client.cost
         ||(!prepaid&&!paidMonth&&!paidPackage)
@@ -875,7 +868,7 @@ function Painel() {
       return;
     }
     const hasPrepaidCoverage=!!client.financial_due_date&&client.financial_due_date>client.due_date;
-    const covered=hasPrepaidCoverage&&client.financial_due_date!>=dueDate;
+    const covered=hasPrepaidCoverage&&(client.financial_due_date??"")>=dueDate;
     if(hasPrepaidCoverage&&!covered){
       setNotice("Este cliente tem cobertura parcial, mas o próximo ciclo técnico ultrapassa "
         +"o vencimento financeiro. Concilie o saldo do pacote antes de renovar no painel.");
@@ -883,15 +876,21 @@ function Painel() {
     }
     const values={
       months:covered?1:opts.months,
-      dueDate,financialDueDate:covered?client.financial_due_date!:financialDueDate,
+      dueDate,financialDueDate:covered?(client.financial_due_date??financialDueDate):financialDueDate,
       cost:opts.monthlyCost,monthlyPaid:covered?0:opts.monthlyPaid,
       prevPaid:unpaid?0:(zeroGeneral?client.prev_paid:(covered?client.prev_paid:(opts.months>1?client.prev_paid||client.paid:opts.monthlyPaid))),
       paymentAmount:unpaid?0:(covered?0:opts.paid),
       paymentCost:unpaid?0:(covered?0:opts.cost),
+      ...(!covered&&[6,12].includes(opts.months)&&!target?{paymentConfirmed:opts.paymentConfirmed===true}:{}),
       ...(unpaid?{pilotKind:"unpaid" as const}:{}),
       ...(zeroGeneral?{pilotKind:"zero_active" as const}:{}),
-      ...(overdue?{pilotKind:"overdue" as const,paymentDate:paymentDate!}:{}),
+      ...(overdue&&paymentDate?{pilotKind:"overdue" as const,paymentDate}:{}),
     };
+
+    if(!target&&!overdue&&!zeroGeneral){
+      const issue=rolloutRenewalIssue(client,values);
+      if(issue){setNotice(issue+" Nenhum pedido enviado.");return;}
+    }
 
     // A read-only preflight MUST succeed before even offering a real renewal.
     // It never creates provider jobs and works while live renewals are off.
@@ -926,7 +925,7 @@ function Painel() {
       "Acesso atual: "+formatDate(client.due_date),
       "Acesso projetado: "+formatDate(dueDate)+" (a data real virá do painel)",
       "Financeiro projetado: "+formatDate(covered?client.financial_due_date:financialDueDate),
-      ...(overdue?["Pagamento declarado em: "+formatDate(paymentDate!)]:[]),
+      ...(overdue&&paymentDate?["Pagamento declarado em: "+formatDate(paymentDate)]:[]),
       unpaid?"Sem pagamento (teste técnico de acesso gratuito).":
         "Pagamento nesta renovação: "+formatBRL(covered?0:opts.paid),
       "Ciclos no servidor: 1",
@@ -2420,11 +2419,12 @@ function RenewDialog({
     monthlyPaid: number;
   }) => void | Promise<void>;
   onConfirmPilot?: (opts: {
-    months:number;cost:number;paid:number;monthlyCost:number;monthlyPaid:number;
+    months:number;cost:number;paid:number;monthlyCost:number;monthlyPaid:number;paymentConfirmed?:boolean;
   })=>void|Promise<void>;
 }) {
   const defaultCost = client.cost || client.prev_cost || SERVER_COSTS[client.server] || 0;
   const defaultPaid = pilotPrepaid2 ? 0 : client.paid || client.prev_paid || 0;
+  const [paymentConfirmed, setPaymentConfirmed] = useState(false);
   const [months, setMonths] = useState(pilotPackage6 ? 6 : 1);
   const [cost, setCost] = useState(String(defaultCost).replace(".", ","));
   const [paid, setPaid] = useState(String(defaultPaid).replace(".", ","));
@@ -2463,7 +2463,7 @@ function RenewDialog({
               type="button"
               variant="outline"
               disabled={pilotPrepaid2}
-              onClick={() => { if(!pilotPrepaid2) setMonths(m); }}
+              onClick={() => { if(!pilotPrepaid2) {setMonths(m);setPaymentConfirmed(false);} }}
               className={`font-display min-w-0 flex-1 rounded-xl px-1 py-2 text-sm font-medium ring-1 ${
                 effectiveMonths === m
                   ? "bg-cyan/15 text-cyan ring-cyan/30"
@@ -2485,6 +2485,7 @@ function RenewDialog({
           onChange={(event) => {
             const value = Number(event.target.value);
             setMonths(value);
+            setPaymentConfirmed(false);
           }}
           className="mt-3 w-full rounded-xl bg-panel px-3 py-2.5 text-sm text-frost ring-1 ring-line outline-none focus:ring-cyan/50"
         />
@@ -2510,7 +2511,7 @@ function RenewDialog({
             <input
               value={pilotPrepaid2 ? "0" : paid}
               disabled={pilotPrepaid2}
-              onChange={(e) => setPaid(e.target.value)}
+              onChange={(e) => {setPaid(e.target.value);setPaymentConfirmed(false);}}
               inputMode="decimal"
               className="mt-2 w-full rounded-xl bg-panel px-3 py-2.5 text-sm text-frost ring-1 ring-line outline-none focus:ring-cyan/50"
             />
@@ -2539,12 +2540,17 @@ function RenewDialog({
           )}
         </div>
 
+        {onConfirmPilot&&!pilotPackage6&&effectiveMonths>1&&<label className="mt-4 flex items-start gap-2 text-sm text-mist">
+          <input type="checkbox" checked={paymentConfirmed} onChange={e=>setPaymentConfirmed(e.target.checked)} />
+          Confirmo que recebi o valor integral do pacote e que esse pagamento ainda não foi lançado na MaxFlix.
+        </label>}
         {onConfirmPilot&&<div className="mt-4 rounded-xl bg-warn/10 p-3 text-xs text-warn ring-1 ring-warn/25">
           <p>Envia apenas 1 ciclo técnico ao Painel Recarga. O técnico usa a data confirmada pelo servidor, e a cobertura financeira segue o período contratado. Exige sua confirmação.</p>
           <Button type="button" variant="outline" disabled={!validMonths||saving||(!pilotPrepaid2&&paidValue<=0)
+              ||(!pilotPackage6&&effectiveMonths>1&&(![6,12].includes(effectiveMonths)||!paymentConfirmed))
               ||(pilotPackage6&&(effectiveMonths!==6||paidValue!==150||monthlyCost!==6.5))
               ||(pilotPrepaid2&&(effectiveMonths!==1||paidValue!==0||monthlyCost!==6.5))}
-            onClick={()=>void onConfirmPilot({months:effectiveMonths,cost:totalCost,paid:paidValue,monthlyCost,monthlyPaid})}
+            onClick={()=>void onConfirmPilot({months:effectiveMonths,cost:totalCost,paid:paidValue,monthlyCost,monthlyPaid,paymentConfirmed})}
             className="mt-3 w-full rounded-xl text-warn ring-1 ring-warn/30">
             Confirmar renovação no Painel Recarga
           </Button>

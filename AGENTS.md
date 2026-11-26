@@ -13,3 +13,4 @@
 - Reuse financial_due_date as prepaid-month credit: overdue renewals anchor both dates to the payment day, early renewals anchor to existing service due date, and payments record revenue only once; this keeps monthly service cycles separate from prepaid coverage.
 - Store regular and overdue WhatsApp templates in authenticated settings and choose by computed due-date status; the message stays editable without changing client records.
 - Apply database changes through the managed migration tool and retain its generated Drizzle journal; historical SQL files remain immutable so recorded schema history stays consistent.
+- Keep package validation in the browser-safe shared panel contract; package settlement and stock claims must be atomic RPC operations, with reviewed SQL staged in docs/sql until an authorized managed migration applies it.

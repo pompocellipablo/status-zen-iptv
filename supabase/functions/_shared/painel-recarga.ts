@@ -97,7 +97,7 @@ export function isPanelRolloutTarget(
 /**
  * General daily rollout eligibility. Exact client pilots remain separate.
  * Only active paid monthly contracts and already-covered prepaid cycles
- * are allowed; no expired/free/zero-cost clients or new package sales.
+ * are allowed; new 6/12-month receipts require explicit confirmation.
  */
 export function broadPanelRenewalEligible(
   client:{server:string;due_date:string;financial_due_date:string|null;
@@ -366,7 +366,7 @@ export function rolloutRenewalIssue(
   client:{due_date:string;financial_due_date:string|null;access_type?:string|null;
     paid:number;cost:number;prev_paid:number},
   values:{months:number;dueDate:string;financialDueDate:string;cost:number;
-    monthlyPaid:number;prevPaid:number;paymentAmount:number;paymentCost:number;pilotKind?:string},
+    monthlyPaid:number;prevPaid:number;paymentAmount:number;paymentCost:number;pilotKind?:string;paymentConfirmed?:boolean},
 ):string|null {
   if(!["padrao","pacote_pago"].includes(client.access_type??""))
     return "Acesso gratuito ou especial exige aprovação separada; não pode usar renovação geral.";
@@ -402,14 +402,16 @@ export function rolloutRenewalIssue(
   }
   if(values.months!==6&&values.months!==12)
     return "Lote geral aceita apenas planos de 1, 6 ou 12 meses.";
+  if(values.paymentConfirmed!==true)
+    return "Confirme que o pagamento do pacote foi recebido e ainda não foi lançado.";
   if(values.monthlyPaid!==0||values.prevPaid!==previousPaid||
-     values.paymentAmount<=client.paid||
+     !Number.isFinite(values.paymentAmount)||values.paymentAmount<=0||
      values.paymentCost!==client.cost*values.months)
     return "Pacote: valores, meses ou custo total diferentes da contratação.";
-  const minFinance=addMonthsISO(values.dueDate,values.months-1);
-  const maxFinance=minFinance?addDaysISO(minFinance,4):null;
-  if(!minFinance||!maxFinance||values.financialDueDate<minFinance||
-     values.financialDueDate>maxFinance)
+  const expectedTechnical=addMonthsISO(client.due_date,1);
+  const expectedFinance=addMonthsISO(client.due_date,values.months);
+  if(!expectedTechnical||!expectedFinance||values.dueDate!==expectedTechnical||
+     values.financialDueDate!==expectedFinance)
     return "A cobertura do pacote não corresponde à quantidade de meses contratados.";
   return null;
 }
@@ -576,17 +578,13 @@ export function confirmedRenewalDatesFromPanel(
   if(values.months===1)
     return {dueDate:newDue,financialDueDate:newDue,blockedReason:null};
 
-  // For a 6-/12-month package, one cycle is already provided by the panel.
-  // Use the original anchor if the provider agreed with the expected date;
-  // otherwise attach remaining prepaid months to the date actually confirmed.
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(values.dueDate))
-    return blocked("Data de renovação planejada inválida.");
-  const plannedFinance=newDue===values.dueDate?panelDateToISO(values.financialDueDate):null;
-  if(newDue===values.dueDate && !plannedFinance)
-    return blocked("Cobertura financeira planejada inválida.");
-  const financialDue=plannedFinance ?? addMonthsISO(newDue,values.months-1);
-  if(!financialDue || financialDue<newDue)
-    return blocked("Não foi possível calcular a cobertura do pacote com segurança.");
+  // The receipt buys coverage from the original cycle base, not from a
+  // provider-shifted technical expiry. Early payment never discards days.
+  const packageContract=values.months===6||values.months===12;
+  const financialDue=packageContract?addMonthsISO(client.due_date,values.months)
+    :newDue===values.dueDate?panelDateToISO(values.financialDueDate):addMonthsISO(newDue,values.months-1);
+  if(!financialDue || financialDue<newDue || (packageContract&&values.financialDueDate!==financialDue))
+    return blocked("Cobertura financeira do pacote difere da base contratada.");
   return {dueDate:newDue,financialDueDate:financialDue,blockedReason:null};
 }
 
@@ -615,6 +613,23 @@ export function buildPanelRecargaBody(login:string,simulate:boolean):{
   return simulate
     ? {usuario:login,ciclos:1,simular:true}
     : {usuario:login,ciclos:1};
+}
+
+/** Available stock follows the existing initial-snapshot accounting. */
+export function panelPackageSafetyIssue(
+  state:{pendingJob:boolean;pendingReferral:boolean;paymentAlreadyRecorded:boolean;
+    movements:readonly {kind:string;quantity:number;created_at:string}[];reservedCredits:number},
+):string|null {
+  if(state.pendingJob)return "Pedido externo pendente: concilie o mesmo pedido, sem reenviar.";
+  if(state.pendingReferral)return "Mês grátis de indicação pendente: confira antes de contratar o pacote.";
+  if(state.paymentAlreadyRecorded)return "Pagamento já lançado hoje: concilie antes de registrar o pacote.";
+  const initial=state.movements.find(m=>m.kind==="initial");
+  if(!initial)return "Saldo inicial indisponível: nenhum pedido enviado.";
+  const start=Date.parse(initial.created_at);
+  const balance=state.movements.reduce((sum,m)=>m.kind!=="initial"&&Date.parse(m.created_at)>start
+    ?sum+m.quantity:sum,initial.quantity)-state.reservedCredits;
+  if(!Number.isFinite(balance)||balance<1)return "Saldo insuficiente para um ciclo técnico.";
+  return null;
 }
 
 export type ExternalRenewalState="confirmed"|"simulated"|"waiting"|"uncertain"|"failed";

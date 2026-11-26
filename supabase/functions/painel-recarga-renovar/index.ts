@@ -12,7 +12,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   buildPanelRecargaBody, confirmedRenewalDatesFromPanel, financialTransitionError, panelRouteForClient, parsePanelRecargaResponse, validatePanelRenewalDraft, parsePanelPilotBatch, parsePanelRolloutTargets, isPanelRolloutTarget, broadPanelRenewalEligible, generalZeroActiveEligible, generalZeroActiveIssue, broadOverdueEligible, generalOverdueRenewalIssue, PANEL_GENERAL_SERVERS, HUMBERTO_OVERDUE_PILOT, humbertoOverdueIssue, panelDateToISO,
-  RECARGA_BASE_URL, rolloutRenewalIssue, LEAL_PAULO_PREPAID_SECOND, lealPauloPrepaidSecondIssue, type ExternalOutcome,
+  RECARGA_BASE_URL, rolloutRenewalIssue, panelPackageSafetyIssue, LEAL_PAULO_PREPAID_SECOND, lealPauloPrepaidSecondIssue, type ExternalOutcome,
 } from "../_shared/painel-recarga.ts";
 
 const ownerId="c70b3e1f-e5d2-4caf-ae09-019964dbf30e";
@@ -26,7 +26,7 @@ const reply=(status:number,payload:Record<string,unknown>)=>
   new Response(JSON.stringify(payload),{status,headers});
 type Mode="simulate"|"check_simulation"|"preflight"|"renew"|"check"|"pilot_targets"|"record_cancelled";
 type ClientRow={id:string;name:string;login:string;server:string;due_date:string;financial_due_date:string|null;access_type:string|null;paid:number;cost:number;prev_paid:number;prev_cost:number};
-type Options={months:number;dueDate:string;financialDueDate:string;cost:number;monthlyPaid:number;prevPaid:number;paymentAmount:number;paymentCost:number;pilotKind?:"unpaid"|"overdue"|"zero_active";paymentDate?:string};
+type Options={months:number;dueDate:string;financialDueDate:string;cost:number;monthlyPaid:number;prevPaid:number;paymentAmount:number;paymentCost:number;paymentConfirmed?:boolean;pilotKind?:"unpaid"|"overdue"|"zero_active";paymentDate?:string};
 type Job={
   id:string;client_id:string|null;login:string;server:string;expected_due_date:string;
   new_due_date:string;financial_due_date:string;idempotency_key:string;
@@ -51,6 +51,7 @@ function parseLocalOptions(input:unknown):Options|null{
   if(o.pilotKind!==undefined&&!["unpaid","overdue","zero_active"].includes(o.pilotKind as string))return null;
   if(o.pilotKind==="overdue"&&!isDate(o.paymentDate))return null;
   if(o.pilotKind!=="overdue"&&o.paymentDate!==undefined)return null;
+  if(o.paymentConfirmed!==undefined&&typeof o.paymentConfirmed!=="boolean")return null;
   return o as unknown as Options;
 }
 
@@ -185,6 +186,36 @@ Deno.serve(async(request)=>{
   const expected=input.expectedDueDate as string;
 
 
+  // New package receipts use the same safe checks in preview and again
+  // before reserving a job. No provider calls or financial writes here.
+  const packageReadinessIssue=async(values:Options,preview=false):Promise<string|null>=>{
+    if(![6,12].includes(values.months)||customer.financial_due_date!==customer.due_date)
+      return null;
+    if(!generalEnabled||!broadPanelRenewalEligible(customer,overdueDay))
+      return "Cliente fora da liberação de pacotes pagos ativos.";
+    const issue=rolloutRenewalIssue(customer,preview?{...values,paymentConfirmed:true}:values);
+    if(issue)return issue;
+    const servers=["Uniplay","UniP2P"].includes(customer.server)
+      ?["Uniplay","UniP2P"]:[customer.server];
+    const [jobs,rewards,movements,reserved,payments]=await Promise.all([
+      userDb.from("external_renewal_jobs").select("id").eq("client_id",customer.id)
+        .in("state",["created","waiting","uncertain","external_confirmed","needs_review"]).limit(1),
+      userDb.from("referral_rewards").select("id").eq("client_id",customer.id)
+        .eq("reward","mes_gratis").eq("status","pendente").limit(1),
+      userDb.from("server_credit_movements").select("kind,quantity,created_at")
+        .in("server",servers).order("created_at",{ascending:false}),
+      userDb.from("external_renewal_jobs").select("id").in("server",servers)
+        .in("state",["created","waiting","uncertain","external_confirmed","needs_review"]),
+      userDb.from("payments").select("id").eq("client_id",customer.id)
+        .eq("paid_at",overdueDay).limit(1),
+    ]);
+    if(jobs.error||rewards.error||movements.error||reserved.error||payments.error)
+      return "Não foi possível conferir saldo, pagamentos e pendências. Nenhum pedido enviado.";
+    return panelPackageSafetyIssue({pendingJob:!!jobs.data?.length,
+      pendingReferral:!!rewards.data?.length,paymentAlreadyRecorded:!!payments.data?.length,
+      movements:movements.data??[],reservedCredits:reserved.data?.length??0});
+  };
+
   // READ-ONLY PREVIEW. Never calls the provider, never reserves a job,
   // and never creates payments, credits or date changes.
   if(mode==="preflight"){
@@ -220,6 +251,10 @@ Deno.serve(async(request)=>{
       const issue=lealPauloPrepaidSecondIssue(customer,values);
       if(issue)return reply(409,{ok:false,previewOnly:true,pilotRestricted:true,
         message:issue+" Nenhum pedido enviado."});
+    }
+    if(!selectedCase){
+      const packageIssue=await packageReadinessIssue(values,true);
+      if(packageIssue)return reply(409,{ok:false,previewOnly:true,providerRequestSent:false,message:packageIssue});
     }
     // The normal read-only calculator remains available to every customer.
     // Only the new zero-revenue pilot must be in the strict allowlist.
@@ -410,6 +445,7 @@ Deno.serve(async(request)=>{
     .select("*").eq("client_id",customer.id).eq("expected_due_date",expected).maybeSingle();
   if(queryError)return reply(503,{ok:false,message:"Livro de pedidos indisponível; nenhuma renovação foi enviada."});
   let job=stored as Job|null;
+  let createdHere=false;
   if(mode==="check"&&!job)return reply(404,{ok:false,message:"Nenhum pedido anterior para este cliente e ciclo."});
   // A "check" replays the provider POST under the SAME idempotency key.
   // If the original job never left "created", revoking rollout permission
@@ -454,10 +490,6 @@ Deno.serve(async(request)=>{
       // Never authorize free/owner access or adjusted prices from a browser.
       if(!rolloutEnabled)
         return reply(403,{ok:false,message:"Renovação geral ainda não habilitada."});
-      // Only a single paid-month technical cycle in general rollout.
-      // New six/twelve-month sales remain scoped to explicit pilots.
-      if(generalAuthorized&&!exactRolloutAuthorized&&values.months!==1)
-        return reply(409,{ok:false,message:"Contratos novos de 6/12 meses exigem validação separada. Nenhum pedido enviado."});
       const rolloutIssue=rolloutRenewalIssue(customer,values);
       if(rolloutIssue)
         return reply(409,{ok:false,message:rolloutIssue+" Nenhum pedido enviado."});
@@ -495,6 +527,10 @@ Deno.serve(async(request)=>{
       if(paid?.length)return reply(409,{ok:false,
         message:"Pagamento posterior ao vencimento já registrado. Não renovar em duplicidade."});
     }
+    if(!authorizedCase){
+      const packageIssue=await packageReadinessIssue(values);
+      if(packageIssue)return reply(409,{ok:false,providerRequestSent:false,message:packageIssue});
+    }
     // The API cycles are not the same as months paid to MaxFlix.
     // We must consume a single credit in the panel and local ledger per click.
     const payload={
@@ -511,7 +547,7 @@ Deno.serve(async(request)=>{
         .select("*").eq("client_id",customer.id).eq("expected_due_date",expected).maybeSingle();
       if(prior.error||!prior.data)return reply(409,{ok:false,message:"Pedido concorrente detectado; atualize a página."});
       job=prior.data as Job;
-    }else job=created.data as Job;
+    }else {job=created.data as Job;createdHere=true;}
   }
   if(!job)return reply(404,{ok:false,message:"Pedido não encontrado."});
   const jobId=job.id;
@@ -580,6 +616,13 @@ Deno.serve(async(request)=>{
     return reply(409,{ok:false,needsReview:true,externalConfirmed:true,orderId:job.external_order_id,
       message:"Pedido exige conciliação manual; não enviar outra renovação."});
   if(job.state==="external_confirmed")return await syncLocal();
+  if(mode==="check"&&job.local_values.paymentConfirmed===true
+    &&[6,12].includes(job.local_values.months))
+    return reply(409,{ok:false,needsReview:true,providerRequestSent:false,
+      message:"Pacote com pedido não confirmado: concilie o pedido original sem reenviar ao fornecedor."});
+  if(mode==="renew"&&!createdHere&&["created","waiting","uncertain"].includes(job.state))
+    return reply(409,{ok:false,pending:true,providerRequestSent:false,
+      message:"Pedido existente pendente. Não reenviar renovação; confira o mesmo pedido."});
   if(mode==="renew"&&job.state==="failed")
     return reply(409,{ok:false,needsReview:true,message:"Pedido anterior falhou. Confira antes de abrir um novo pedido."});
   if(customer.login!==job.login||customer.server!==job.server)

@@ -1,4 +1,6 @@
 # Publicação coordenada autorizada
+- [x] Corrigir contratos pré-pagos de 6/12 meses no frontend/backend e testar sem produção.
+- [ ] Aplicar SQL revisado de pacotes e publicar backend/frontend — aguardando autorização de produção; nada aplicado neste passo.
 - [x] Verificar backup privado e preservar dados das quatro tabelas.
 - [x] Aplicar três migrations ordenadas e publicar somente a Edge Function existente.
 - [x] Finalizar conferência de permissões e restrições, mantendo flags e frontend intactos.

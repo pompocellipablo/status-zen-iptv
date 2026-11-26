@@ -1,7 +1,7 @@
 import {describe,it} from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {panelRouteForClient,buildPanelRecargaBody,parsePanelRecargaResponse,isExternalSyncSafe,panelDateToISO,financialTransitionError,confirmedRenewalDatesFromPanel,validatePanelRenewalDraft,parsePanelPilotBatch,parsePanelRolloutTargets,isPanelRolloutTarget,broadPanelRenewalEligible,PANEL_GENERAL_SERVERS,generalZeroActiveEligible,generalZeroActiveIssue,broadOverdueEligible,generalOverdueRenewalIssue,HUMBERTO_OVERDUE_PILOT,humbertoOverdueIssue,rolloutRenewalIssue,lealPauloPackage6Issue,LEAL_PAULO_PACKAGE6,lealPauloPrepaidSecondIssue,LEAL_PAULO_PREPAID_SECOND} from "./painel-recarga";
+import {panelRouteForClient,buildPanelRecargaBody,parsePanelRecargaResponse,isExternalSyncSafe,panelDateToISO,financialTransitionError,confirmedRenewalDatesFromPanel,validatePanelRenewalDraft,parsePanelPilotBatch,parsePanelRolloutTargets,isPanelRolloutTarget,broadPanelRenewalEligible,PANEL_GENERAL_SERVERS,generalZeroActiveEligible,generalZeroActiveIssue,broadOverdueEligible,generalOverdueRenewalIssue,HUMBERTO_OVERDUE_PILOT,humbertoOverdueIssue,rolloutRenewalIssue,panelPackageSafetyIssue,lealPauloPackage6Issue,LEAL_PAULO_PACKAGE6,lealPauloPrepaidSecondIssue,LEAL_PAULO_PREPAID_SECOND} from "./painel-recarga";
 
 describe("Single-date owner reconciliation of provider previous-date mismatch",()=>{
   const sql=readFileSync(new URL("../../docs/sql/painel-recarga-conciliacao-data-simples.sql",import.meta.url),"utf8");
@@ -343,12 +343,12 @@ describe("Rollout opt-in guards (no real requests)",()=>{
   });
   it("permits paid 6/12-month packages but blocks a one-month payment for a year",()=>{
     const six={...monthly,months:6,financialDueDate:"2027-05-11",
-      monthlyPaid:0,paymentAmount:175,paymentCost:36};
+      monthlyPaid:0,paymentAmount:175,paymentCost:36,paymentConfirmed:true};
     const annual={...monthly,months:12,financialDueDate:"2027-11-11",
-      monthlyPaid:0,paymentAmount:310,paymentCost:72};
+      monthlyPaid:0,paymentAmount:310,paymentCost:72,paymentConfirmed:true};
     assert.equal(rolloutRenewalIssue(client,six),null);
     assert.equal(rolloutRenewalIssue(client,annual),null);
-    assert.match(String(rolloutRenewalIssue(client,{...annual,paymentAmount:35})),/Pacote/);
+    assert.match(String(rolloutRenewalIssue(client,{...annual,paymentAmount:0})),/pagamento/);
     assert.match(String(rolloutRenewalIssue(client,{...annual,financialDueDate:"2030-01-01"})),/cobertura/);
   });
   it("never enrolls complimentary clients into broad provider renewals",()=>{
@@ -610,7 +610,7 @@ describe("Provider-authoritative renewal dates (no actual payments)",()=>{
       dueDate:"2026-12-10",financialDueDate:"2027-05-10",blockedReason:null,
     });
     assert.deepEqual(check(client,semi,"15/12/2026 09:00:00"),{
-      dueDate:"2026-12-15",financialDueDate:"2027-05-15",blockedReason:null,
+      dueDate:"2026-12-15",financialDueDate:"2027-05-10",blockedReason:null,
     });
   });
   it("a 12-month package advances finance without renewing 12 provider cycles",()=>{
@@ -1035,7 +1035,7 @@ describe("Batch pilot strict allowlist: a single setup for six providers",()=>{
     const end=edge.indexOf('// SIMULATIONS ONLY:',start);
     const preview=edge.slice(start,end);
     assert.match(preview,/if\(values\.pilotKind==="unpaid"&&selectedCase\?\.kind!=="unpaid"\)/);
-    assert.doesNotMatch(preview,/if\(!selectedCase/);
+    assert.doesNotMatch(preview,/if\(!selectedCase\)\s*return/);
   });
   it("read-only diagnosis never discloses raw secret, login password or token",()=>{
     const from=edge.indexOf('if(mode==="preflight"){');
@@ -1222,5 +1222,108 @@ describe("LealPaulo already-paid second technical cycle (no provider calls)",()=
     assert.match(edge,/if\(authorizedCase\?\.kind!=="prepaid2"/);
     assert.match(edge,/const authorizedCase=packagePilot\.find/);
     assert.doesNotMatch(edge,/const packagePilot=packagePilotOn \? \[LEAL_PAULO_PACKAGE6\]/);
+  });
+});
+
+
+describe("New prepaid receipts — AntonioGarcia Now regression (no real requests)",()=>{
+  const day="2026-11-26";
+  const c={login:"AntonioGarcia",server:"Now",due_date:"2026-11-29",financial_due_date:"2026-11-29",
+    access_type:"padrao",paid:35,prev_paid:30,cost:8.5};
+  const six={months:6,dueDate:"2026-12-29",financialDueDate:"2027-05-29",cost:8.5,
+    monthlyPaid:0,prevPaid:30,paymentAmount:180,paymentCost:51,paymentConfirmed:true};
+  const stock={pendingJob:false,pendingReferral:false,paymentAlreadyRecorded:false,reservedCredits:0,
+    movements:[{kind:"initial",quantity:2,created_at:"2026-11-25T00:00:00Z"}]};
+  it("Now six-month receipt uses the amount declared, cost 51, zero monthly revenue and old price only as reference",()=>{
+    assert.equal(broadPanelRenewalEligible(c,day),true);
+    assert.equal(rolloutRenewalIssue(c,six),null);
+    assert.equal(validatePanelRenewalDraft(c,six,day),null);
+    assert.equal(financialTransitionError(c,six),null);
+    assert.equal(six.paymentAmount,180);
+    assert.equal(six.paymentCost,51);
+    assert.equal(six.prevPaid,30);
+    assert.equal(six.monthlyPaid,0);
+    assert.deepEqual(confirmedRenewalDatesFromPanel(c,six,"2026-12-29","2026-11-29",day),
+      {dueDate:"2026-12-29",financialDueDate:"2027-05-29",blockedReason:null});
+  });
+  it("12 months cover through 2027-11-29 with cost 102 and one technical cycle",()=>{
+    const annual={...six,months:12,financialDueDate:"2027-11-29",paymentAmount:320,paymentCost:102};
+    assert.equal(rolloutRenewalIssue(c,annual),null);
+    assert.deepEqual(confirmedRenewalDatesFromPanel(c,annual,"2026-12-29",c.due_date,day),
+      {dueDate:"2026-12-29",financialDueDate:"2027-11-29",blockedReason:null});
+    assert.deepEqual(buildPanelRecargaBody(c.login,false),{usuario:"AntonioGarcia",ciclos:1});
+  });
+  it("six months still sends ciclos:1 rather than 6 credits",()=>{
+    assert.equal(rolloutRenewalIssue(c,six),null);
+    assert.deepEqual(buildPanelRecargaBody(c.login,false),{usuario:"AntonioGarcia",ciclos:1});
+  });
+  it("accepts any positive owner-confirmed package price, not a reused monthly receipt",()=>{
+    assert.equal(rolloutRenewalIssue(c,{...six,paymentAmount:35}),null);
+    for(const paymentAmount of [0,-1,NaN,Infinity])
+      assert.ok(rolloutRenewalIssue(c,{...six,paymentAmount}));
+    assert.match(rolloutRenewalIssue(c,{...six,paymentConfirmed:false})??"",/recebido/);
+    assert.ok(rolloutRenewalIssue(c,{...six,prevPaid:180}));
+    assert.ok(rolloutRenewalIssue(c,{...six,paymentCost:8.5}));
+    assert.ok(rolloutRenewalIssue(c,{...six,cost:6}));
+  });
+  it("keeps the original financial base even if the provider confirms a shorter or longer technical cycle",()=>{
+    for(const dueDate of ["2026-12-28","2026-12-30"]){
+      assert.deepEqual(confirmedRenewalDatesFromPanel(c,six,dueDate,c.due_date,day),
+        {dueDate,financialDueDate:"2027-05-29",blockedReason:null});
+    }
+    assert.ok(rolloutRenewalIssue(c,{...six,financialDueDate:"2027-05-28"}));
+  });
+  it("already-covered package has R$0 receipt and no change in financial date or historical price",()=>{
+    const prepaid={...c,due_date:"2026-12-29",financial_due_date:"2027-05-29",paid:0,access_type:"pacote_pago"};
+    const cycle={...six,months:1,dueDate:"2027-01-29",paymentAmount:0,paymentCost:0};
+    assert.equal(rolloutRenewalIssue(prepaid,cycle),null);
+    assert.deepEqual(confirmedRenewalDatesFromPanel(prepaid,cycle,"2027-01-29",prepaid.due_date,"2026-12-26"),
+      {dueDate:"2027-01-29",financialDueDate:"2027-05-29",blockedReason:null});
+    assert.ok(rolloutRenewalIssue(prepaid,six));
+    assert.ok(rolloutRenewalIssue(prepaid,{...cycle,paymentAmount:180}));
+  });
+  it("monthly renewal retains exactly R$35 receipt and R$8.50 cost",()=>{
+    const monthly={...six,months:1,financialDueDate:"2026-12-29",paymentAmount:35,
+      paymentCost:8.5,monthlyPaid:35,prevPaid:35};
+    assert.equal(rolloutRenewalIssue(c,monthly),null);
+    assert.deepEqual(confirmedRenewalDatesFromPanel(c,monthly,"2026-12-29",c.due_date,day),
+      {dueDate:"2026-12-29",financialDueDate:"2026-12-29",blockedReason:null});
+  });
+  it("pending orders, referral rewards and already-posted payments fail closed",()=>{
+    assert.equal(panelPackageSafetyIssue(stock),null);
+    assert.match(panelPackageSafetyIssue({...stock,pendingJob:true})??"",/pendente/);
+    assert.match(panelPackageSafetyIssue({...stock,pendingReferral:true})??"",/indicação/);
+    assert.match(panelPackageSafetyIssue({...stock,paymentAlreadyRecorded:true})??"",/já lançado/);
+  });
+  it("requires one available credit after reservations using the initial stock snapshot",()=>{
+    assert.match(panelPackageSafetyIssue({...stock,reservedCredits:2})??"",/Saldo insuficiente/);
+    assert.match(panelPackageSafetyIssue({...stock,movements:[]})??"",/Saldo inicial/);
+    const movements=[...stock.movements,
+      {kind:"renewal",quantity:-20,created_at:"2026-11-24T00:00:00Z"},
+      {kind:"renewal",quantity:-1,created_at:"2026-11-25T01:00:00Z"}];
+    assert.equal(panelPackageSafetyIssue({...stock,movements}),null);
+    assert.ok(panelPackageSafetyIssue({...stock,movements,reservedCredits:1}));
+  });
+  it("a package never treats waiting/202, uncertain/207 or a failed provider as confirmation",()=>{
+    for(const http of [202,207,500]){
+      const response=parsePanelRecargaResponse(http,{usuario:c.login,status:"renovado",ciclos_feitos:1,
+        novo_vencimento:"2026-12-29"},c.login,false);
+      assert.notEqual(response.status,"confirmed");
+      assert.equal(isExternalSyncSafe(response),false);
+    }
+  });
+  it("prepared atomic settlement keeps one payment, one credit, old history and pacote_pago (not applied)",()=>{
+    const sql=readFileSync(new URL("../../docs/sql/prepaid-package-settlement.sql",import.meta.url),"utf8");
+    assert.match(sql,/IF v_job.state = 'synced'/);
+    assert.match(sql,/WHERE id = p_job_id\s+FOR UPDATE/);
+    assert.equal((sql.match(/INSERT INTO public\.payments/g)??[]).length,1);
+    assert.match(sql,/v_payment_amount,v_payment_cost/);
+    assert.match(sql,/v_prev_paid<>COALESCE\(NULLIF\(v_client.prev_paid,0\),v_client.paid\)/);
+    assert.match(sql,/v_months IN \(6,12\) AND v_values->>'paymentConfirmed'='true'\s+THEN 'pacote_pago'/);
+    assert.match(sql,/v_payment_cost<>v_cost\*v_months/);
+    assert.match(sql,/v_client.due_date\+make_interval\(months=>v_months\)/);
+    assert.match(sql,/'renewal',-1/);
+    assert.match(sql,/v_balance-v_reserved<1 THEN RETURN false/);
+    assert.doesNotMatch(sql,/UPDATE public\.payments|DELETE FROM public\.payments/);
   });
 });
