@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/select";
 import { paginateClients } from "@/lib/client-pagination";
 import { visiblePanelJobs } from "@/lib/panel-job-visibility";
+import { PANEL_CHECKABLE_STATES, panelCheckBatch, readHiddenPanelJobIds, runPanelCheckBatch, type PanelCheckResult } from "@/lib/panel-job-monitoring";
 import { panelRouteForClient,HUMBERTO_OVERDUE_PILOT,broadOverdueEligible,generalZeroActiveEligible,rolloutRenewalIssue } from "@/lib/painel-recarga";
 import { defaultClientSortMode, sortClients, type ClientSortMode } from "@/lib/client-sort";
 import { MessageCircle, MoreHorizontal, RefreshCw, Search, X } from "lucide-react";
@@ -58,6 +59,7 @@ type ExternalJobRow={id:string;client_id:string|null;client_name:string;login:st
   state:string;external_order_id:string|null;expected_due_date:string;external_message:string|null;
   external_http_status:number|null;new_due_date:string;financial_due_date:string};
 type PanelPilotConfig={targets:PanelPilotTarget[];rolloutTargets:PanelRolloutTarget[];rolloutEnabled:boolean;generalEnabled:boolean;generalServers:string[];overdueTarget:typeof HUMBERTO_OVERDUE_PILOT|null;generalOverdueEnabled:boolean;generalZeroEnabled:boolean};
+const HIDDEN_PANEL_JOBS_KEY = "maxflix-hidden-panel-job-warnings";
 const ROLLOUT_CANARY_SERVERS=new Set(["Club","Five","Uniplay","UniP2P","Blade","Now","GF","Fast","All Play"]);
 // UX-only allowlist obtained once from the owner-authorized Edge Function.
 // The private backend validates the same list independently on every renewal.
@@ -194,6 +196,11 @@ function Painel() {
   const [forecastOpen, setForecastOpen] = useState(false);
   const [serverReportOpen, setServerReportOpen] = useState(false);
   const [renewingBusy, setRenewingBusy] = useState(false);
+  const [checkingAll, setCheckingAll] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{checked:number;total:number}|null>(null);
+  const [hiddenJobIds, setHiddenJobIds] = useState<Set<string>>(() => new Set());
+  const [hiddenJobsReady, setHiddenJobsReady] = useState(false);
+  const [showHiddenJobs, setShowHiddenJobs] = useState(false);
   const [financialsHidden, setFinancialsHidden] = useState(false);
   const [financialsReady, setFinancialsReady] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -242,6 +249,13 @@ function Painel() {
   useEffect(() => {
     setFinancialsHidden(window.localStorage.getItem("maxflix-hide-financials") === "true");
     setFinancialsReady(true);
+  }, []);
+
+  useEffect(() => {
+    let raw: string | null = null;
+    try { raw = window.localStorage.getItem(HIDDEN_PANEL_JOBS_KEY); } catch { /* Show every warning if storage is unavailable. */ }
+    setHiddenJobIds(readHiddenPanelJobIds(raw));
+    setHiddenJobsReady(true);
   }, []);
 
   const toggleFinancials = () => {
@@ -382,9 +396,21 @@ function Painel() {
   const clients = useMemo(() => clientsQuery.data ?? [], [clientsQuery.data]);
   // A cancelled provider order is historical once the manual renewal has
   // advanced the client's date. Keep unresolved jobs and all audit rows intact.
-  const outstandingExternalJobs = useMemo(
+  const allOutstandingExternalJobs = useMemo(
     () => visiblePanelJobs(externalJobsQuery.data ?? [], clients),
     [externalJobsQuery.data, clients],
+  );
+  const hiddenOutstandingJobs = useMemo(
+    () => allOutstandingExternalJobs.filter(job => hiddenJobIds.has(job.id)),
+    [allOutstandingExternalJobs, hiddenJobIds],
+  );
+  const outstandingExternalJobs = useMemo(
+    () => allOutstandingExternalJobs.filter(job => showHiddenJobs || !hiddenJobIds.has(job.id)),
+    [allOutstandingExternalJobs, hiddenJobIds, showHiddenJobs],
+  );
+  const checkableExternalJobs = useMemo(
+    () => panelCheckBatch(allOutstandingExternalJobs.filter(job => !hiddenJobIds.has(job.id))),
+    [allOutstandingExternalJobs, hiddenJobIds],
   );
   const showPanelMonitor = (
     PANEL_PILOT_UI_ENABLED || pilotTargetsQuery.data?.rolloutEnabled ||
@@ -392,8 +418,38 @@ function Painel() {
   ) && (
     externalJobsQuery.isLoading || externalJobsQuery.isError ||
     clientsQuery.isLoading || clientsQuery.isError ||
-    outstandingExternalJobs.length > 0
+    allOutstandingExternalJobs.length > 0
   );
+
+  const persistHiddenJobIds = (next: Set<string>) => {
+    try {
+      window.localStorage.setItem(HIDDEN_PANEL_JOBS_KEY, JSON.stringify([...next]));
+      setHiddenJobIds(next);
+      return true;
+    } catch {
+      setNotice("Não foi possível salvar a preferência neste navegador. Nenhum pedido foi alterado.");
+      return false;
+    }
+  };
+  const hideExternalJob = (job: ExternalJobRow) => {
+    if (!hiddenJobsReady || renewingBusy) return;
+    if ((PANEL_CHECKABLE_STATES as readonly string[]).includes(job.state) && !window.confirm(
+      "Ocultar este aviso não cancela a operação nem altera o pedido. A proteção contra pedidos duplicados permanece ativa. Deseja ocultar somente o aviso neste navegador?",
+    )) return;
+    const next = new Set(hiddenJobIds);
+    next.add(job.id);
+    persistHiddenJobIds(next);
+  };
+  const restoreExternalJob = (id: string) => {
+    if (renewingBusy) return;
+    const next = new Set(hiddenJobIds);
+    next.delete(id);
+    persistHiddenJobIds(next);
+  };
+  const restoreAllExternalJobs = () => {
+    if (renewingBusy) return;
+    if (persistHiddenJobIds(new Set())) setShowHiddenJobs(false);
+  };
   const invalidate = () => qc.invalidateQueries({ queryKey: ["clients"] });
 
   const saveMutation = useMutation({
@@ -730,37 +786,80 @@ function Painel() {
     }finally{setRenewingBusy(false);}
   };
 
-  const verifyExternalPilotJob=async(job:{
-    client_id:string|null;client_name:string;expected_due_date:string;
-    state:string;
-  })=>{
+  const checkExternalPilotJob=async(job:ExternalJobRow):Promise<PanelCheckResult>=>{
+    if(!job.client_id||!(PANEL_CHECKABLE_STATES as readonly string[]).includes(job.state)){
+      return {renewed:false,pending:false,failed:true,message:"Pedido requer conciliação manual, não uma nova renovação."};
+    }
+    const {data,error}=await supabase.functions.invoke("painel-recarga-renovar",{
+      body:{mode:"check",clientId:job.client_id,expectedDueDate:job.expected_due_date},
+    });
+    let result=data as {renewed?:boolean;pending?:boolean;message?:string}|null;
+    if(error){
+      const context=(error as {context?:unknown}).context;
+      if(context instanceof Response){try{result=await context.json();}catch{/* No JSON */}}
+    }
+    const renewed=result?.renewed===true;
+    const pending=!renewed&&result?.pending===true;
+    return {
+      renewed,pending,failed:!renewed&&!pending,
+      message:result?.message??error?.message??"Pedido ainda sem confirmação.",
+    };
+  };
+
+  const refreshAfterExternalCheck=async(renewed:boolean)=>{
+    await qc.invalidateQueries({queryKey:["external-renewal-jobs"]});
+    if(renewed){
+      await Promise.all([
+        qc.invalidateQueries({queryKey:["clients"]}),
+        qc.invalidateQueries({queryKey:["payments"]}),
+        qc.invalidateQueries({queryKey:["server-credit-movements"]}),
+      ]);
+    }
+  };
+
+  const verifyExternalPilotJob=async(job:ExternalJobRow)=>{
     if(!job.client_id||renewingBusy)return;
-    if(!["created","waiting","uncertain","external_confirmed"].includes(job.state)){
+    if(!(PANEL_CHECKABLE_STATES as readonly string[]).includes(job.state)){
       setNotice("Pedido requer conciliação manual, não uma nova renovação.");
       return;
     }
     setRenewingBusy(true);
     try{
-      const {data,error}=await supabase.functions.invoke("painel-recarga-renovar",{
-        body:{mode:"check",clientId:job.client_id,expectedDueDate:job.expected_due_date},
-      });
-      let result=data as {renewed?:boolean;pending?:boolean;message?:string}|null;
-      if(error){
-        const context=(error as {context?:unknown}).context;
-        if(context instanceof Response){try{result=await context.json();}catch{/* No JSON */}}
-      }
-      setNotice(job.client_name+": "+(result?.message??error?.message??"Pedido ainda sem confirmação."));
-      await qc.invalidateQueries({queryKey:["external-renewal-jobs"]});
-      if(result?.renewed){
+      const result=await checkExternalPilotJob(job);
+      setNotice(job.client_name+": "+result.message);
+      await refreshAfterExternalCheck(result.renewed);
+    }catch{
+      setNotice("Não foi possível confirmar o pedido externo. Não inicie outra renovação: confira a fila.");
+    }finally{setRenewingBusy(false);}
+  };
+
+  const verifyAllExternalJobs=async()=>{
+    if(renewingBusy||checkingAll)return;
+    const snapshot=panelCheckBatch(checkableExternalJobs);
+    if(snapshot.length===0)return;
+    setRenewingBusy(true);
+    setCheckingAll(true);
+    setBatchProgress({checked:0,total:snapshot.length});
+    try{
+      const summary=await runPanelCheckBatch(snapshot,async job=>{
+        try{return await checkExternalPilotJob(job);}
+        finally{await qc.invalidateQueries({queryKey:["external-renewal-jobs"]});}
+      },(checked,total)=>setBatchProgress({checked,total}));
+      if(summary.confirmed>0){
         await Promise.all([
           qc.invalidateQueries({queryKey:["clients"]}),
           qc.invalidateQueries({queryKey:["payments"]}),
           qc.invalidateQueries({queryKey:["server-credit-movements"]}),
         ]);
       }
+      setNotice(`Verificação concluída: ${summary.confirmed} confirmado(s), ${summary.pending} pendente(s), ${summary.failed} falha(s).`);
     }catch{
-      setNotice("Não foi possível confirmar o pedido externo. Não inicie outra renovação: confira a fila.");
-    }finally{setRenewingBusy(false);}
+      setNotice("A verificação em lote foi interrompida. Não inicie outra renovação sem conferir a fila.");
+    }finally{
+      setBatchProgress(null);
+      setCheckingAll(false);
+      setRenewingBusy(false);
+    }
   };
 
   const confirmPanelPilot=async (
@@ -1312,21 +1411,56 @@ function Painel() {
         )}
 
         {showPanelMonitor&&<section className="mt-4 rounded-xl bg-panel p-3 text-sm ring-1 ring-warn/25" aria-label="Acompanhamento do piloto Painel Recarga">
-          <p className="font-semibold text-warn">Painel Recarga — {pilotTargetsQuery.data?.rolloutEnabled?"integração supervisionada":"piloto supervisionado"}</p>
-          <p className="mt-1 text-xs text-mist">Somente pedidos externos já autorizados. Verificar andamento usa a mesma chave do pedido; não cria nova autorização.</p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <p className="font-semibold text-warn">Painel Recarga — {pilotTargetsQuery.data?.rolloutEnabled?"integração supervisionada":"piloto supervisionado"}</p>
+              <p className="mt-1 text-xs text-mist">Somente pedidos externos já autorizados. Verificar andamento usa a mesma chave do pedido; não cria nova autorização.</p>
+            </div>
+            {checkableExternalJobs.length>0&&<button type="button" disabled={renewingBusy}
+              onClick={()=>void verifyAllExternalJobs()}
+              className="min-h-9 shrink-0 rounded-lg bg-panel2 px-3 text-xs font-semibold text-cyan ring-1 ring-line disabled:opacity-40">
+              {checkingAll?"Verificação em andamento":"Verificar todos"}
+            </button>}
+          </div>
+          {batchProgress&&<p role="status" className="mt-2 text-xs font-semibold text-cyan">
+            Verificando {batchProgress.checked} de {batchProgress.total}
+          </p>}
+          <div className="mt-2 flex flex-wrap gap-3 text-xs">
+            {hiddenOutstandingJobs.length>0&&<button type="button" disabled={renewingBusy}
+              onClick={()=>setShowHiddenJobs(current=>!current)}
+              className="font-medium text-mist underline decoration-line underline-offset-4 hover:text-frost disabled:opacity-40">
+              {showHiddenJobs?"Voltar aos avisos não ocultos":`Mostrar avisos ocultos (${hiddenOutstandingJobs.length})`}
+            </button>}
+            {showHiddenJobs&&hiddenOutstandingJobs.length>0&&<button type="button" disabled={renewingBusy}
+              onClick={restoreAllExternalJobs} className="font-medium text-cyan hover:underline disabled:opacity-40">
+              Restaurar todos
+            </button>}
+          </div>
           {externalJobsQuery.isError&&<p className="mt-2 text-danger">Histórico externo indisponível. Consulte o painel antes de qualquer nova renovação.</p>}
           {externalJobsQuery.isLoading&&<p className="mt-2 text-mist">Verificando pedidos…</p>}
+          {!externalJobsQuery.isLoading&&outstandingExternalJobs.length===0&&<p className="mt-3 text-xs text-mist">Nenhum aviso ativo no momento.</p>}
           <div className="mt-2 space-y-2">
             {outstandingExternalJobs.map(job=><div key={job.id} className="rounded-lg bg-background/70 p-3 ring-1 ring-line">
-              <p className="font-semibold">{job.client_name} · {job.login} · {job.server}</p>
+              <div className="flex items-start justify-between gap-2">
+                <p className="min-w-0 font-semibold">{job.client_name} · {job.login} · {job.server}</p>
+                {hiddenJobIds.has(job.id)
+                  ?<button type="button" disabled={renewingBusy} onClick={()=>restoreExternalJob(job.id)}
+                    className="shrink-0 text-xs font-medium text-cyan hover:underline disabled:opacity-40">Mostrar aviso</button>
+                  :<button type="button" disabled={!hiddenJobsReady||renewingBusy} onClick={()=>hideExternalJob(job)}
+                    aria-label={`Ocultar aviso de ${job.client_name}`} title="Ocultar aviso somente neste navegador"
+                    className="grid size-8 shrink-0 place-items-center rounded-lg text-mist ring-1 ring-line hover:text-frost disabled:opacity-40">
+                    <X size={15} aria-hidden="true" />
+                  </button>}
+              </div>
+              {hiddenJobIds.has(job.id)&&<p className="mt-1 text-xs text-warn">Aviso oculto somente neste navegador. O pedido e suas proteções não foram alterados.</p>}
               <p className="mt-1 text-xs text-mist">Estado: {job.state} · vencimento anterior: {formatDate(job.expected_due_date)}</p>
               {job.external_message&&<p className="mt-1 text-xs text-warn">{job.external_message}</p>}
               {job.external_order_id&&<p className="mt-1 text-xs text-mist">Pedido Painel Recarga: {job.external_order_id}</p>}
-              {["created","waiting","uncertain","external_confirmed"].includes(job.state)&&
+              {(PANEL_CHECKABLE_STATES as readonly string[]).includes(job.state)&&
                 <button type="button" disabled={renewingBusy||!job.client_id}
                   onClick={()=>void verifyExternalPilotJob(job)}
                   className="mt-2 min-h-9 rounded-lg bg-panel2 px-3 text-xs font-semibold text-cyan ring-1 ring-line disabled:opacity-40">
-                  {renewingBusy?"Verificando…":"Verificar andamento (mesma chave)"}
+                  {checkingAll?"Verificação em lote…":renewingBusy?"Verificando…":"Verificar andamento (mesma chave)"}
                 </button>}
               {["failed","waiting","uncertain"].includes(job.state)
                 &&!!job.external_order_id&&!!job.client_id&&
