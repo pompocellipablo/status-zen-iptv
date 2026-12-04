@@ -137,8 +137,27 @@ export function generalZeroActiveEligible(
    &&Number.isFinite(client.prev_cost)&&client.prev_cost>=0
    &&(client.cost>0||client.prev_cost>0);
 }
+/** One-time owner-approved three-month financial coverage for two GF logins,
+ * but only one technical cycle and no invented payment.
+ */
+export const ANTONIO_GF_3_TARGETS:Readonly<Record<string,string>>={
+  "f2b0a4f5-5858-4929-bccc-15cb66f3ae23":"AntonioMartins",
+  "308ac0d3-de20-42a2-812d-f608f7ee886a":"AntonioMartins2",
+};
+export function antonioGfThreeMonthEligible(
+  c:{id?:string;login?:string;server?:string;due_date:string;financial_due_date:string|null;
+    access_type?:string|null;paid?:number;cost?:number;prev_paid?:number;prev_cost?:number},
+  todayISO:string,
+):boolean{
+  return !!c.id&&ANTONIO_GF_3_TARGETS[c.id]===c.login
+    &&c.server==="GF"&&c.due_date==="2026-12-04"
+    &&c.financial_due_date===c.due_date&&c.due_date>=todayISO
+    &&c.access_type==="padrao"&&c.paid===0&&c.prev_paid===0
+    &&c.cost===6&&c.prev_cost===6;
+}
+
 export function generalZeroActiveIssue(
- client:{server:string;due_date:string;financial_due_date:string|null;
+ client:{id?:string;login?:string;server:string;due_date:string;financial_due_date:string|null;
   access_type:string|null;paid:number;cost:number;prev_cost:number;prev_paid:number},
  values:{months:number;dueDate:string;financialDueDate:string;cost:number;monthlyPaid:number;
    prevPaid:number;paymentAmount:number;paymentCost:number;pilotKind?:string},
@@ -148,8 +167,10 @@ export function generalZeroActiveIssue(
    return "Acesso não atende às regras da renovação ativa sem cobrança.";
  const next=addMonthsISO(client.due_date,1);
  const creditCost=client.cost>0?client.cost:client.prev_cost;
- if(values.pilotKind!=="zero_active"||values.months!==1||!next
-   ||values.dueDate!==next||values.financialDueDate!==next
+ const gf3=values.months===3&&antonioGfThreeMonthEligible(client,todayISO);
+ const finance=gf3?addMonthsISO(client.due_date,3):next;
+ if(values.pilotKind!=="zero_active"||(!gf3&&values.months!==1)||!next
+   ||values.dueDate!==next||values.financialDueDate!==finance
    ||values.cost!==creditCost||values.monthlyPaid!==0||values.prevPaid!==client.prev_paid
    ||values.paymentAmount!==0||values.paymentCost!==0)
    return "Sem cobrança: apenas um ciclo técnico, custo cadastrado e receita R$ 0.";
@@ -417,7 +438,7 @@ export function rolloutRenewalIssue(
 }
 
 export function validatePanelRenewalDraft(
-  client:{due_date:string;financial_due_date:string|null;access_type?:string|null;paid?:number},
+  client:{id?:string;login?:string;server?:string;cost?:number;prev_cost?:number;prev_paid?:number;due_date:string;financial_due_date:string|null;access_type?:string|null;paid?:number},
   values:{
     months:number;dueDate:string;financialDueDate:string;
     paymentAmount:number;monthlyPaid:number;paymentCost:number;paymentDate?:string;pilotKind?:"unpaid"|"overdue"|"zero_active";
@@ -452,8 +473,11 @@ export function validatePanelRenewalDraft(
     return "Valores financeiros inválidos.";
 
   if(values.pilotKind==="zero_active"){
-    if(client.paid!==0||finance!==due||values.months!==1
-      ||values.financialDueDate!==values.dueDate
+    const gf3=values.months===3&&antonioGfThreeMonthEligible(client,todayISO);
+    const validFinance=gf3
+      ?values.financialDueDate===addMonthsISO(client.due_date,3)
+      :values.months===1&&values.financialDueDate===values.dueDate;
+    if(client.paid!==0||finance!==due||!validFinance
       ||values.paymentAmount!==0||values.monthlyPaid!==0||values.paymentCost!==0
       ||!["padrao","meu_acesso","gratuidade"].includes(client.access_type??""))
       return "Renovação sem cobrança incompatível com o cadastro atual.";
@@ -498,7 +522,7 @@ export function validatePanelRenewalDraft(
  * consumes credits, or changes provider accounts.
  */
 export function confirmedRenewalDatesFromPanel(
-  client: {due_date:string;financial_due_date:string|null},
+  client: {id?:string;login?:string;server?:string;cost?:number;prev_cost?:number;prev_paid?:number;paid?:number;access_type?:string|null;due_date:string;financial_due_date:string|null},
   values: {
     months:number;dueDate:string;financialDueDate:string;
     paymentAmount:number;monthlyPaid:number;paymentCost:number;paymentDate?:string;pilotKind?:"unpaid"|"overdue"|"zero_active";
@@ -546,11 +570,13 @@ export function confirmedRenewalDatesFromPanel(
     return {dueDate:newDue,financialDueDate:values.financialDueDate,blockedReason:null};
   }
   if(values.pilotKind==="zero_active"){
-    if(currentFinance!==client.due_date||values.months!==1
+    const gf3=values.months===3&&antonioGfThreeMonthEligible(client,todayISO);
+    const financialDue=gf3?addMonthsISO(client.due_date,3):newDue;
+    if(currentFinance!==client.due_date||(!gf3&&values.months!==1)
       ||values.paymentAmount!==0||values.monthlyPaid!==0||values.paymentCost!==0
-      ||values.financialDueDate!==values.dueDate)
+      ||values.dueDate!==newDue||values.financialDueDate!==financialDue)
       return blocked("Renovação de valor zerado não pode gerar receita ou alterar cobertura pré-paga.");
-    return {dueDate:newDue,financialDueDate:newDue,blockedReason:null};
+    return {dueDate:newDue,financialDueDate:financialDue,blockedReason:null};
   }
   if(values.pilotKind==="unpaid"){
     if(currentFinance!==client.due_date||values.months!==1
