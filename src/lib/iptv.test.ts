@@ -105,7 +105,7 @@ describe("mensagem de renovação", () => {
 describe("Novo servidor Fire", () => {
   test("aparece no cadastro de clientes com custo de R$ 6 por ciclo", () => {
     assert.ok(SERVERS.includes("Fire"));
-    assert.equal(SERVER_COSTS.Fire,6);
+    assert.equal(SERVER_COSTS["Fire"],6);
     assert.equal(SERVERS.filter(s=>s==="Fire").length,1);
   });
   test("não habilita renovação automática no Painel Recarga sem API homologada", () => {
