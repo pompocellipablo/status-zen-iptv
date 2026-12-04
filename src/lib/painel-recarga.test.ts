@@ -1,7 +1,7 @@
 import {describe,it} from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {panelRouteForClient,buildPanelRecargaBody,parsePanelRecargaResponse,isExternalSyncSafe,panelDateToISO,financialTransitionError,confirmedRenewalDatesFromPanel,validatePanelRenewalDraft,parsePanelPilotBatch,parsePanelRolloutTargets,isPanelRolloutTarget,broadPanelRenewalEligible,PANEL_GENERAL_SERVERS,generalZeroActiveEligible,generalZeroActiveIssue,broadOverdueEligible,generalOverdueRenewalIssue,HUMBERTO_OVERDUE_PILOT,humbertoOverdueIssue,rolloutRenewalIssue,panelPackageSafetyIssue,lealPauloPackage6Issue,LEAL_PAULO_PACKAGE6,lealPauloPrepaidSecondIssue,LEAL_PAULO_PREPAID_SECOND} from "./painel-recarga";
+import {panelRouteForClient,buildPanelRecargaBody,parsePanelRecargaResponse,isExternalSyncSafe,panelDateToISO,financialTransitionError,confirmedRenewalDatesFromPanel,validatePanelRenewalDraft,parsePanelPilotBatch,parsePanelRolloutTargets,isPanelRolloutTarget,broadPanelRenewalEligible,PANEL_GENERAL_SERVERS,generalZeroActiveEligible,generalZeroActiveIssue,antonioGfThreeMonthEligible,broadOverdueEligible,generalOverdueRenewalIssue,HUMBERTO_OVERDUE_PILOT,humbertoOverdueIssue,rolloutRenewalIssue,panelPackageSafetyIssue,lealPauloPackage6Issue,LEAL_PAULO_PACKAGE6,lealPauloPrepaidSecondIssue,LEAL_PAULO_PREPAID_SECOND} from "./painel-recarga";
 
 describe("Single-date owner reconciliation of provider previous-date mismatch",()=>{
   const sql=readFileSync(new URL("../../docs/sql/painel-recarga-conciliacao-data-simples.sql",import.meta.url),"utf8");
@@ -69,6 +69,71 @@ describe("SQL overdue paid settlement contract (not applied)",()=>{
     assert.match(s,/COALESCE\(v_payment_date,v_business_date\)/);
     assert.match(s,/INSERT INTO public\.server_credit_movements/);
     assert.match(s,/SECURITY INVOKER/);
+  });
+});
+
+describe("Two exact GF zero-revenue subscriptions: 3 financial months, one technical cycle",()=>{
+  const base={server:"GF",due_date:"2026-12-04",financial_due_date:"2026-12-04",
+    access_type:"padrao",paid:0,cost:6,prev_cost:6,prev_paid:0};
+  const opts={months:3,dueDate:"2027-01-04",financialDueDate:"2027-03-04",
+    cost:6,monthlyPaid:0,prevPaid:0,paymentAmount:0,paymentCost:0,pilotKind:"zero_active" as const};
+  const cases=[
+    {id:"f2b0a4f5-5858-4929-bccc-15cb66f3ae23",login:"AntonioMartins"},
+    {id:"308ac0d3-de20-42a2-812d-f608f7ee886a",login:"AntonioMartins2"},
+  ];
+  it("authorizes only the two exact original GF logins on December 4",()=>{
+    for(const c of cases){
+      const client={...base,...c};
+      assert.equal(antonioGfThreeMonthEligible(client,"2026-12-04"),true);
+      assert.equal(generalZeroActiveIssue(client,opts,"2026-12-04"),null);
+      assert.equal(validatePanelRenewalDraft(client,opts,"2026-12-04"),null);
+      assert.equal(financialTransitionError(client,opts),null);
+      assert.deepEqual(confirmedRenewalDatesFromPanel(client,opts,
+        "04/01/2027","04/12/2026","2026-12-04"),{
+        dueDate:"2027-01-04",financialDueDate:"2027-03-04",blockedReason:null,
+      });
+    }
+    assert.deepEqual(buildPanelRecargaBody("AntonioMartins",false),
+      {usuario:"AntonioMartins",ciclos:1});
+  });
+  it("rejects other customers, changed login, package date, paid amount and multiple provider months",()=>{
+    const c={...base,...cases[0]};
+    for(const altered of [
+      {...c,id:"00000000-0000-0000-0000-000000000000"},
+      {...c,login:"AntonioMartins3"},{...c,server:"Five"},
+      {...c,due_date:"2026-12-05",financial_due_date:"2026-12-05"},
+      {...c,financial_due_date:"2027-01-04"},{...c,paid:35},
+      {...c,prev_paid:35},{...c,cost:0},{...c,prev_cost:0},
+      {...c,access_type:"gratuidade"},
+    ]){
+      assert.equal(antonioGfThreeMonthEligible(altered,"2026-12-04"),false);
+      assert.ok(generalZeroActiveIssue(altered,opts,"2026-12-04"));
+    }
+    assert.equal(antonioGfThreeMonthEligible(c,"2026-12-05"),false);
+    for(const altered of [
+      {...opts,months:2},{...opts,months:4},
+      {...opts,dueDate:"2027-03-04"},
+      {...opts,financialDueDate:"2027-02-04"},
+      {...opts,paymentAmount:35},{...opts,paymentCost:18},
+      {...opts,monthlyPaid:35},{...opts,pilotKind:"unpaid" as const},
+    ]) assert.ok(generalZeroActiveIssue(c,altered,"2026-12-04"));
+  });
+  it("uses the zero-revenue atomic settlement, only one local GF credit, never a fake payment",()=>{
+    const sql=readFileSync(new URL("../../supabase/migrations/20261204091000_antonio_gf_three_month_zero_finance.sql",import.meta.url),"utf8");
+    const ui=readFileSync(new URL("../routes/_authenticated/renovacoes.tsx",import.meta.url),"utf8");
+    const edge=readFileSync(new URL("../../supabase/functions/painel-recarga-renovar/index.ts",import.meta.url),"utf8");
+    assert.match(sql,/v_antonio_three/);
+    assert.match(sql,/v_job\.local_values->>'months'='3'/);
+    assert.match(sql,/v_job\.financial_due_date IS DISTINCT FROM \(v_client\.due_date\+interval '3 months'\)::date/);
+    assert.match(sql,/v_job\.new_due_date IS DISTINCT FROM \(v_client\.due_date\+interval '1 month'\)::date/);
+    assert.match(sql,/v_client\.prev_paid=0/);
+    assert.equal((sql.match(/INSERT INTO public\.server_credit_movements/g)||[]).length,1);
+    assert.equal((sql.match(/INSERT INTO public\.payments/g)||[]).length,0);
+    assert.match(sql,/IF v_job.state='synced' THEN/);
+    assert.match(edge,/zeroActive\?"sync_external_zero_active_job"/);
+    assert.match(ui,/Cobertura financeira: 3 meses/);
+    assert.match(ui,/onConfirm\(threeMonths\?3:1\)/);
+    assert.match(ui,/months,cost:0,paid:0/);
   });
 });
 
