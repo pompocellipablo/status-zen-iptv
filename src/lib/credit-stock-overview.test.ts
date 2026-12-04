@@ -92,3 +92,33 @@ describe('summary of shared credit stocks', () => {
     assert.equal(five.lowStock, true);
   });
 });
+
+
+describe("Novo estoque independente do servidor Fire", () => {
+  test("aparece sem inventar saldo inicial nem compartilhar créditos de outro servidor",()=>{
+    const rows=creditStockOverview([],[],[],base);
+    const fire=rows.find(row=>row.name==="Fire");
+    assert.ok(fire);
+    assert.equal(fire.configured,false);
+    assert.equal(fire.balance,0);
+  });
+  test("conta créditos e renovação planejada no Fire sem afetar a GF",()=>{
+    const movements=[
+      movement("Fire","initial",10,"2026-10-13T10:00:00Z"),
+      movement("Fire","renewal",-1,"2026-10-14T08:00:00Z"),
+      movement("GF","initial",4,"2026-10-13T10:00:00Z"),
+    ];
+    const clients=[{server:"Fire",due_date:"2026-10-15"},
+                   {server:"Fire",due_date:"2026-10-16"},
+                   {server:"GF",due_date:"2026-10-15"}];
+    const rows=creditStockOverview(movements,[],clients,base);
+    const fire=rows.find(row=>row.name==="Fire");
+    const gf=rows.find(row=>row.name==="GF");
+    assert.equal(fire?.configured,true);
+    assert.equal(fire?.balance,9);
+    assert.equal(fire?.totalClients,2);
+    assert.equal(fire?.five,2);
+    assert.equal(gf?.balance,4);
+    assert.equal(gf?.totalClients,1);
+  });
+});
