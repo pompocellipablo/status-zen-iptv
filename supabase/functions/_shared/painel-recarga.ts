@@ -8,6 +8,9 @@ export type PanelRoute = {kind: "iptv" | "p2p"; panel: string; path: string};
 const IPTV_PANELS: Record<string,string> = {
   "All Play":"allplay", "Club":"club",
   "Fast":"fast", "Five":"five", "GF":"gf", "Now":"now", "Uniplay":"uniplay",
+  // Painel Recarga API labels the Fire IPTV supplier as "Fire / Black".
+  // Map ONLY the route; do not add Fire to the live renewal allowlist yet.
+  "Fire":"black",
 };
 
 /**
