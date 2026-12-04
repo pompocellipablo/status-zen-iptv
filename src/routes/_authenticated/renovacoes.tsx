@@ -17,10 +17,10 @@ import {
 } from "@/components/ui/select";
 import { paginateClients } from "@/lib/client-pagination";
 import { visiblePanelJobs } from "@/lib/panel-job-visibility";
-import { PANEL_CHECKABLE_STATES, panelCheckBatch, readHiddenPanelJobIds, runPanelCheckBatch, type PanelCheckResult } from "@/lib/panel-job-monitoring";
+import { PANEL_CHECKABLE_STATES, panelCheckBatch, runPanelCheckBatch, type PanelCheckResult } from "@/lib/panel-job-monitoring";
 import { panelRouteForClient,HUMBERTO_OVERDUE_PILOT,broadOverdueEligible,generalZeroActiveEligible,rolloutRenewalIssue } from "@/lib/painel-recarga";
 import { defaultClientSortMode, sortClients, type ClientSortMode } from "@/lib/client-sort";
-import { MessageCircle, MoreHorizontal, RefreshCw, Search, X } from "lucide-react";
+import { MessageCircle, MoreHorizontal, RefreshCw, Search, Trash2, X } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -59,7 +59,6 @@ type ExternalJobRow={id:string;client_id:string|null;client_name:string;login:st
   state:string;external_order_id:string|null;expected_due_date:string;external_message:string|null;
   external_http_status:number|null;new_due_date:string;financial_due_date:string};
 type PanelPilotConfig={targets:PanelPilotTarget[];rolloutTargets:PanelRolloutTarget[];rolloutEnabled:boolean;generalEnabled:boolean;generalServers:string[];overdueTarget:typeof HUMBERTO_OVERDUE_PILOT|null;generalOverdueEnabled:boolean;generalZeroEnabled:boolean};
-const HIDDEN_PANEL_JOBS_KEY = "maxflix-hidden-panel-job-warnings";
 const ROLLOUT_CANARY_SERVERS=new Set(["Club","Five","Uniplay","UniP2P","Blade","Now","GF","Fast","All Play"]);
 // UX-only allowlist obtained once from the owner-authorized Edge Function.
 // The private backend validates the same list independently on every renewal.
@@ -201,8 +200,6 @@ function Painel() {
   const [renewingBusy, setRenewingBusy] = useState(false);
   const [checkingAll, setCheckingAll] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{checked:number;total:number}|null>(null);
-  const [hiddenJobIds, setHiddenJobIds] = useState<Set<string>>(() => new Set());
-  const [hiddenJobsReady, setHiddenJobsReady] = useState(false);
   const [showHiddenJobs, setShowHiddenJobs] = useState(false);
   const [financialsHidden, setFinancialsHidden] = useState(false);
   const [financialsReady, setFinancialsReady] = useState(false);
@@ -254,12 +251,8 @@ function Painel() {
     setFinancialsReady(true);
   }, []);
 
-  useEffect(() => {
-    let raw: string | null = null;
-    try { raw = window.localStorage.getItem(HIDDEN_PANEL_JOBS_KEY); } catch { /* Show every warning if storage is unavailable. */ }
-    setHiddenJobIds(readHiddenPanelJobIds(raw));
-    setHiddenJobsReady(true);
-  }, []);
+  // Notice dismissals come from the owner's database, not local browser state.
+  // No provider order or client data is changed when a notice is dismissed.
 
   const toggleFinancials = () => {
     setFinancialsHidden((hidden) => {
@@ -365,6 +358,46 @@ function Painel() {
     },
   });
 
+  const dismissalsQuery=useQuery({
+    queryKey:["panel-job-notice-dismissals"],
+    queryFn:async()=>{
+      const db=supabase as unknown as SupabaseClient;
+      const {data,error}=await db.from("panel_job_notice_dismissals").select("job_id");
+      if(error)throw error;
+      return (data??[]) as {job_id:string}[];
+    },
+    refetchOnWindowFocus:true,
+    staleTime:10_000,
+  });
+  const hiddenJobIds=useMemo(()=>new Set((dismissalsQuery.data??[]).map(row=>row.job_id)),[dismissalsQuery.data]);
+  const hiddenJobsReady=dismissalsQuery.isSuccess;
+  const noticeDismissalMutation=useMutation({
+    mutationFn:async(action:{kind:"delete"|"restore"|"restoreAll";jobId?:string})=>{
+      const db=supabase as unknown as SupabaseClient;
+      if(action.kind==="delete"){
+        if(!action.jobId)throw Error("Aviso não identificado.");
+        const {error}=await db.from("panel_job_notice_dismissals").insert({job_id:action.jobId});
+        if(error)throw error;
+      }else if(action.kind==="restore"){
+        if(!action.jobId)throw Error("Aviso não identificado.");
+        const {error}=await db.from("panel_job_notice_dismissals").delete().eq("job_id",action.jobId);
+        if(error)throw error;
+      }else{
+        const ids=[...hiddenJobIds];
+        if(ids.length===0)return;
+        const {error}=await db.from("panel_job_notice_dismissals").delete().in("job_id",ids);
+        if(error)throw error;
+      }
+    },
+    onSuccess:(_result,action)=>{
+      if(action.kind==="restoreAll")setShowHiddenJobs(false);
+      void qc.invalidateQueries({queryKey:["panel-job-notice-dismissals"]});
+    },
+    onError:(error)=>setNotice("Não foi possível excluir/restaurar a notificação: "+
+      (error instanceof Error?error.message:"tente novamente.")+
+      " Nenhum pedido do Painel Recarga foi alterado."),
+  });
+
   const externalJobsQuery=useQuery({
     queryKey:["external-renewal-jobs"],
     enabled:true,
@@ -408,7 +441,7 @@ function Painel() {
     [allOutstandingExternalJobs, hiddenJobIds],
   );
   const outstandingExternalJobs = useMemo(
-    () => allOutstandingExternalJobs.filter(job => showHiddenJobs || !hiddenJobIds.has(job.id)),
+    () => allOutstandingExternalJobs.filter(job => showHiddenJobs ? hiddenJobIds.has(job.id) : !hiddenJobIds.has(job.id)),
     [allOutstandingExternalJobs, hiddenJobIds, showHiddenJobs],
   );
   const checkableExternalJobs = useMemo(
@@ -420,38 +453,24 @@ function Painel() {
     pilotTargetsQuery.data?.targets.some(t => t.kind === "package6")
   ) && (
     externalJobsQuery.isLoading || externalJobsQuery.isError ||
+    dismissalsQuery.isLoading || dismissalsQuery.isError ||
     clientsQuery.isLoading || clientsQuery.isError ||
-    allOutstandingExternalJobs.length > 0
+    outstandingExternalJobs.length > 0 ||
+    (showHiddenJobs && hiddenOutstandingJobs.length > 0)
   );
 
-  const persistHiddenJobIds = (next: Set<string>) => {
-    try {
-      window.localStorage.setItem(HIDDEN_PANEL_JOBS_KEY, JSON.stringify([...next]));
-      setHiddenJobIds(next);
-      return true;
-    } catch {
-      setNotice("Não foi possível salvar a preferência neste navegador. Nenhum pedido foi alterado.");
-      return false;
-    }
+  const hideExternalJob=(job:ExternalJobRow)=>{
+    if(!hiddenJobsReady||renewingBusy||noticeDismissalMutation.isPending)return;
+    // One tap removes only the visible notice, never the provider order.
+    noticeDismissalMutation.mutate({kind:"delete",jobId:job.id});
   };
-  const hideExternalJob = (job: ExternalJobRow) => {
-    if (!hiddenJobsReady || renewingBusy) return;
-    if ((PANEL_CHECKABLE_STATES as readonly string[]).includes(job.state) && !window.confirm(
-      "Ocultar este aviso não cancela a operação nem altera o pedido. A proteção contra pedidos duplicados permanece ativa. Deseja ocultar somente o aviso neste navegador?",
-    )) return;
-    const next = new Set(hiddenJobIds);
-    next.add(job.id);
-    persistHiddenJobIds(next);
+  const restoreExternalJob=(id:string)=>{
+    if(renewingBusy||noticeDismissalMutation.isPending)return;
+    noticeDismissalMutation.mutate({kind:"restore",jobId:id});
   };
-  const restoreExternalJob = (id: string) => {
-    if (renewingBusy) return;
-    const next = new Set(hiddenJobIds);
-    next.delete(id);
-    persistHiddenJobIds(next);
-  };
-  const restoreAllExternalJobs = () => {
-    if (renewingBusy) return;
-    if (persistHiddenJobIds(new Set())) setShowHiddenJobs(false);
+  const restoreAllExternalJobs=()=>{
+    if(renewingBusy||noticeDismissalMutation.isPending)return;
+    noticeDismissalMutation.mutate({kind:"restoreAll"});
   };
   const invalidate = () => qc.invalidateQueries({ queryKey: ["clients"] });
 
@@ -1414,6 +1433,12 @@ function Painel() {
           </div>
         )}
 
+        {!showPanelMonitor&&hiddenOutstandingJobs.length>0&&
+          <button type="button" disabled={!hiddenJobsReady||noticeDismissalMutation.isPending}
+            onClick={()=>setShowHiddenJobs(true)}
+            className="mt-4 text-xs font-medium text-mist underline underline-offset-4 hover:text-frost disabled:opacity-40">
+            Notificações excluídas ({hiddenOutstandingJobs.length})
+          </button>}
         {showPanelMonitor&&<section className="mt-4 rounded-xl bg-panel p-3 text-sm ring-1 ring-warn/25" aria-label="Acompanhamento do piloto Painel Recarga">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
@@ -1433,7 +1458,7 @@ function Painel() {
             {hiddenOutstandingJobs.length>0&&<button type="button" disabled={renewingBusy}
               onClick={()=>setShowHiddenJobs(current=>!current)}
               className="font-medium text-mist underline decoration-line underline-offset-4 hover:text-frost disabled:opacity-40">
-              {showHiddenJobs?"Voltar aos avisos não ocultos":`Mostrar avisos ocultos (${hiddenOutstandingJobs.length})`}
+              {showHiddenJobs?"Voltar às notificações ativas":`Notificações excluídas (${hiddenOutstandingJobs.length})`}
             </button>}
             {showHiddenJobs&&hiddenOutstandingJobs.length>0&&<button type="button" disabled={renewingBusy}
               onClick={restoreAllExternalJobs} className="font-medium text-cyan hover:underline disabled:opacity-40">
@@ -1441,6 +1466,7 @@ function Painel() {
             </button>}
           </div>
           {externalJobsQuery.isError&&<p className="mt-2 text-danger">Histórico externo indisponível. Consulte o painel antes de qualquer nova renovação.</p>}
+          {dismissalsQuery.isError&&<p className="mt-2 text-danger">Não foi possível carregar as notificações excluídas. A exclusão está temporariamente indisponível.</p>}
           {externalJobsQuery.isLoading&&<p className="mt-2 text-mist">Verificando pedidos…</p>}
           {!externalJobsQuery.isLoading&&outstandingExternalJobs.length===0&&<p className="mt-3 text-xs text-mist">Nenhum aviso ativo no momento.</p>}
           <div className="mt-2 space-y-2">
@@ -1448,15 +1474,15 @@ function Painel() {
               <div className="flex items-start justify-between gap-2">
                 <p className="min-w-0 font-semibold">{job.client_name} · {job.login} · {job.server}</p>
                 {hiddenJobIds.has(job.id)
-                  ?<button type="button" disabled={renewingBusy} onClick={()=>restoreExternalJob(job.id)}
-                    className="shrink-0 text-xs font-medium text-cyan hover:underline disabled:opacity-40">Mostrar aviso</button>
-                  :<button type="button" disabled={!hiddenJobsReady||renewingBusy} onClick={()=>hideExternalJob(job)}
-                    aria-label={`Ocultar aviso de ${job.client_name}`} title="Ocultar aviso somente neste navegador"
-                    className="grid size-8 shrink-0 place-items-center rounded-lg text-mist ring-1 ring-line hover:text-frost disabled:opacity-40">
-                    <X size={15} aria-hidden="true" />
+                  ?<button type="button" disabled={renewingBusy||noticeDismissalMutation.isPending} onClick={()=>restoreExternalJob(job.id)}
+                    className="shrink-0 text-xs font-medium text-cyan hover:underline disabled:opacity-40">Restaurar</button>
+                  :<button type="button" disabled={!hiddenJobsReady||renewingBusy||noticeDismissalMutation.isPending} onClick={()=>hideExternalJob(job)}
+                    aria-label={`Excluir notificação de ${job.client_name}`} title="Excluir somente a notificação; preservar pedido original"
+                    className="flex min-h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-medium text-mist ring-1 ring-line hover:text-danger disabled:opacity-40">
+                    <Trash2 size={15} aria-hidden="true" /> Excluir
                   </button>}
               </div>
-              {hiddenJobIds.has(job.id)&&<p className="mt-1 text-xs text-warn">Aviso oculto somente neste navegador. O pedido e suas proteções não foram alterados.</p>}
+              {hiddenJobIds.has(job.id)&&<p className="mt-1 text-xs text-mist">Notificação excluída da lista; pedido preservado no histórico.</p>}
               <p className="mt-1 text-xs text-mist">Estado: {job.state} · vencimento anterior: {formatDate(job.expected_due_date)}</p>
               {job.external_message&&<p className="mt-1 text-xs text-warn">{job.external_message}</p>}
               {job.external_order_id&&<p className="mt-1 text-xs text-mist">Pedido Painel Recarga: {job.external_order_id}</p>}
