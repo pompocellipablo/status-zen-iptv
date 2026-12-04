@@ -465,6 +465,8 @@ describe("Painel Recarga integration guardrails",()=>{
     assert.deepEqual(panelRouteForClient("Blade"),{kind:"p2p",panel:"blade",path:"/renovar/p2p/blade"});
     assert.deepEqual(panelRouteForClient("UniP2P"),{kind:"p2p",panel:"uniplay",path:"/renovar/p2p/uniplay"});
     assert.deepEqual(panelRouteForClient("Uniplay"),{kind:"iptv",panel:"uniplay",path:"/renovar/iptv/uniplay"});
+    assert.deepEqual(panelRouteForClient("Fire"),{kind:"iptv",panel:"black",path:"/renovar/iptv/black"});
+    assert.equal(PANEL_GENERAL_SERVERS.includes("Fire" as typeof PANEL_GENERAL_SERVERS[number]),false);
     assert.equal(panelRouteForClient("Elite"),null);
   });
   it("always sends exactly one server cycle regardless of customer prepaid plan",()=>{
