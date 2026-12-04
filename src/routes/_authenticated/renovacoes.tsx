@@ -18,7 +18,7 @@ import {
 import { paginateClients } from "@/lib/client-pagination";
 import { visiblePanelJobs } from "@/lib/panel-job-visibility";
 import { PANEL_CHECKABLE_STATES, panelCheckBatch, readHiddenPanelJobIds, runPanelCheckBatch, type PanelCheckResult } from "@/lib/panel-job-monitoring";
-import { panelRouteForClient,HUMBERTO_OVERDUE_PILOT,broadOverdueEligible,generalZeroActiveEligible,rolloutRenewalIssue } from "@/lib/painel-recarga";
+import { panelRouteForClient,HUMBERTO_OVERDUE_PILOT,broadOverdueEligible,generalZeroActiveEligible,antonioGfThreeMonthEligible,rolloutRenewalIssue } from "@/lib/painel-recarga";
 import { defaultClientSortMode, sortClients, type ClientSortMode } from "@/lib/client-sort";
 import { MessageCircle, MoreHorizontal, RefreshCw, Search, X } from "lucide-react";
 import {
@@ -892,7 +892,8 @@ function Painel() {
       }
     }else if(zeroGeneral){
       const cost=Number(client.cost)>0?Number(client.cost):Number(client.prev_cost);
-      if(opts.months!==1||opts.paid!==0||opts.cost!==0
+      const gfThree=antonioGfThreeMonthEligible(client,toISODate(today()));
+      if((opts.months!==1&&!(gfThree&&opts.months===3))||opts.paid!==0||opts.cost!==0
         ||opts.monthlyPaid!==0||opts.monthlyCost!==cost){
         setNotice("Valor zerado: somente um ciclo técnico sem recebimento novo. Nenhum pedido enviado.");
         return;
@@ -1785,11 +1786,11 @@ function Painel() {
       {zeroRenewing && (
         <ZeroRevenueConfirmationDialog client={zeroRenewing} saving={renewingBusy}
           onCancel={()=>setZeroRenewing(null)}
-          onConfirm={()=>{
+          onConfirm={(months)=>{
             const client=zeroRenewing;
             setZeroRenewing(null);
             void confirmPanelPilot(client,{
-              months:1,cost:0,paid:0,
+              months,cost:0,paid:0,
               monthlyCost:Number(client.cost)>0?Number(client.cost):Number(client.prev_cost),
               monthlyPaid:0,
             });
@@ -1987,16 +1988,24 @@ function ManualRecoveryDialog({client,saving,onCancel,onConfirm}:{
 }
 
 function ZeroRevenueConfirmationDialog({client,saving,onCancel,onConfirm}:{
-  client:Client;saving:boolean;onCancel:()=>void;onConfirm:()=>void;
+  client:Client;saving:boolean;onCancel:()=>void;onConfirm:(months:number)=>void;
 }){
   const [approved,setApproved]=useState(false);
   const unitCost=Number(client.cost)>0?Number(client.cost):Number(client.prev_cost);
+  const threeMonths=antonioGfThreeMonthEligible(client,toISODate(today()));
+  const {dueDate:technical,financialDueDate:financial}=renewalDates(client.due_date,threeMonths?3:1);
   return <div className="fixed inset-0 z-50 overflow-y-auto bg-background/80 p-4 backdrop-blur-sm">
     <section className="mx-auto mt-10 max-w-md rounded-2xl bg-panel2 p-6 ring-1 ring-line"
       aria-label="Confirmar renovação sem recebimento">
       <h2 className="text-xl font-semibold">Acesso ativo com R$ 0,00 — {client.name}</h2>
       <p className="mt-2 text-sm text-mist">{client.server} · vence {formatDate(client.due_date)}.</p>
       <p className="mt-3 text-sm">Será renovado <strong>um ciclo técnico</strong>, ao custo de {formatBRL(unitCost)} em crédito do servidor, sem adicionar nenhuma receita.</p>
+      {threeMonths&&<div className="mt-3 rounded-lg border border-cyan/30 bg-cyan/10 p-3 text-sm">
+        <p className="font-semibold text-cyan">Cobertura financeira: 3 meses</p>
+        <p className="mt-1">GF (1 ciclo): <strong>{formatDate(technical)}</strong></p>
+        <p>Financeiro (3 meses): <strong>{formatDate(financial)}</strong></p>
+        <p className="mt-1 text-xs text-mist">Em janeiro e fevereiro, renovar apenas o ciclo técnico, sem nova cobrança.</p>
+      </div>}
       <p className="mt-2 text-xs text-warn">R$ 0,00 não comprova que um acesso é gratuito. Confirme que este cliente não deve pagar nesta renovação.</p>
       <label className="mt-4 flex gap-3 text-sm">
         <input type="checkbox" checked={approved} onChange={e=>setApproved(e.target.checked)} />
@@ -2004,7 +2013,7 @@ function ZeroRevenueConfirmationDialog({client,saving,onCancel,onConfirm}:{
       </label>
       <div className="mt-5 flex gap-3">
         <Button type="button" disabled={!approved||saving||!(unitCost>0)}
-          onClick={onConfirm}>Pré-validar renovação</Button>
+          onClick={()=>onConfirm(threeMonths?3:1)}>Pré-validar renovação</Button>
         <Button type="button" variant="outline" disabled={saving} onClick={onCancel}>Voltar</Button>
       </div>
     </section>
