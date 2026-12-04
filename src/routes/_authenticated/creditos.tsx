@@ -101,9 +101,10 @@ function ServerCredits() {
         const latest = await loadMovements(name);
         const previous=creditBalance(latest);
         delta = creditCorrection(latest, count);
+        // The production ledger forbids zero-quantity adjustments.
+        // If already aligned, never create a fake movement.
+        if(delta===0)return `Saldo já conciliado: ${formatObservedPanelCreditBalance(balance.exact)} no painel e ${count} ciclos inteiros na MaxFlix. Nenhuma alteração necessária.`;
         movementNote=panelCreditObservationNote(balance,previous,description);
-        // Record even a zero-difference observation so the last owner-confirmed
-        // supplier balance is visible without inventing a new purchase.
       }
       const { error } = await supabase.from("server_credit_movements").insert({
         server:name,kind,quantity:delta,
