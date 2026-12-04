@@ -19,6 +19,7 @@ export type Database = {
           client_id: string
           sale_id: string
         }
+        ComputedFields: never
         Insert: {
           client_id: string
           sale_id: string
@@ -60,6 +61,7 @@ export type Database = {
           sale_date: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           amount_received?: number | null
           created_at?: string
@@ -98,21 +100,22 @@ export type Database = {
           client_id: string | null
           created_at: string
           id: string
-          request: Json
+          request: NonNullable<Json>
         }
+        ComputedFields: never
         Insert: {
           actor_id: string
           client_id?: string | null
           created_at?: string
           id: string
-          request: Json
+          request: NonNullable<Json>
         }
         Update: {
           actor_id?: string
           client_id?: string | null
           created_at?: string
           id?: string
-          request?: Json
+          request?: NonNullable<Json>
         }
         Relationships: [
           {
@@ -144,6 +147,7 @@ export type Database = {
           updated_at: string
           whatsapp: string | null
         }
+        ComputedFields: never
         Insert: {
           access_type?: string
           cost?: number
@@ -202,6 +206,7 @@ export type Database = {
           job_id: string
           old_state: string
         }
+        ComputedFields: never
         Insert: {
           acknowledged_at?: string
           cancelled_by: string
@@ -249,7 +254,7 @@ export type Database = {
           financial_due_date: string
           id: string
           idempotency_key: string
-          local_values: Json
+          local_values: NonNullable<Json>
           login: string
           new_due_date: string
           provider_request_token: string | null
@@ -258,6 +263,7 @@ export type Database = {
           synced_at: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           client_id?: string | null
           client_name: string
@@ -269,7 +275,7 @@ export type Database = {
           financial_due_date: string
           id?: string
           idempotency_key?: string
-          local_values: Json
+          local_values: NonNullable<Json>
           login: string
           new_due_date: string
           provider_request_token?: string | null
@@ -289,7 +295,7 @@ export type Database = {
           financial_due_date?: string
           id?: string
           idempotency_key?: string
-          local_values?: Json
+          local_values?: NonNullable<Json>
           login?: string
           new_due_date?: string
           provider_request_token?: string | null
@@ -325,6 +331,7 @@ export type Database = {
           state: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           client_id?: string | null
           completed_at?: string | null
@@ -378,6 +385,7 @@ export type Database = {
           note: string | null
           to_status: string | null
         }
+        ComputedFields: never
         Insert: {
           action: string
           actor_id?: string
@@ -425,6 +433,7 @@ export type Database = {
           status: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           contact_permission?: string
           created_at?: string
@@ -481,6 +490,7 @@ export type Database = {
           server: string
           source: string
         }
+        ComputedFields: never
         Insert: {
           authorized_by: string
           client_id?: string | null
@@ -528,6 +538,7 @@ export type Database = {
           paid_at: string
           server: string
         }
+        ComputedFields: never
         Insert: {
           amount?: number
           client_id?: string | null
@@ -569,6 +580,7 @@ export type Database = {
           referred_client_id: string | null
           reversed_expiration_id: string | null
         }
+        ComputedFields: never
         Insert: {
           client_id: string
           created_at?: string
@@ -623,6 +635,7 @@ export type Database = {
           reward: string
           status: string
         }
+        ComputedFields: never
         Insert: {
           client_id: string
           completed_at?: string | null
@@ -669,6 +682,7 @@ export type Database = {
           sold_at: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           cost_price: number
           created_at?: string
@@ -708,6 +722,7 @@ export type Database = {
           sale_price: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           cost_price: number
           created_at?: string
@@ -733,6 +748,7 @@ export type Database = {
           server: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           minimum_balance?: number
@@ -759,6 +775,7 @@ export type Database = {
           server: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           client_id?: string | null
           created_at?: string
@@ -799,6 +816,7 @@ export type Database = {
           updated_at: string
           whatsapp_template: string
         }
+        ComputedFields: never
         Insert: {
           id?: string
           overdue_whatsapp_template?: string
@@ -823,6 +841,7 @@ export type Database = {
           sent_at: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           campaign_key: string
           client_id?: string | null
@@ -857,6 +876,7 @@ export type Database = {
           sent_at: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           agenda_updated?: boolean
           client_id: string
@@ -947,7 +967,10 @@ export type Database = {
         Args: { p_reward_id: string }
         Returns: undefined
       }
-      referral_reset_expired: { Args: never; Returns: number }
+      referral_reset_expired: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
       referral_restore_expiration: {
         Args: { p_client_id: string; p_expiration_id: string }
         Returns: number
@@ -983,7 +1006,10 @@ export type Database = {
         Args: { p_job_id: string }
         Returns: Json
       }
-      sync_overdue_former_clients: { Args: never; Returns: number }
+      sync_overdue_former_clients: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
     }
     Enums: {
       [_ in never]: never
