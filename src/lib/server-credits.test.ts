@@ -98,5 +98,8 @@ describe("Conciliação de saldo de créditos reais do painel (informação manu
     const next=[...current,entry("adjustment",delta,"2026-12-04T14:40:00Z")];
     assert.equal(creditBalance(next),4);
     assert.equal(creditBalance([...next,entry("renewal",-1,"2026-12-04T14:45:00Z")]),3);
+    assert.equal(creditCorrection(next,4),0);
+    // Database CHECK rejects zero-quantity adjustment records; the UI skips them.
+
   });
 });
