@@ -7,7 +7,9 @@ import { supabase } from "@/integrations/supabase/client";
 import { formatDate, SERVERS, toISODate, today } from "@/lib/iptv";
 import { creditStockOverview } from "@/lib/credit-stock-overview";
 
-import { creditBalance, creditCorrection, type CreditMovement } from "@/lib/server-credits";
+import { creditBalance, creditCorrection, parseObservedPanelCreditBalance,
+  formatObservedPanelCreditBalance, panelCreditObservationNote,
+  parsePanelCreditObservationNote, type CreditMovement } from "@/lib/server-credits";
 import { belongsToCreditPool, creditPoolForServer, creditPoolLabel, creditPoolServerNames } from "@/lib/credit-pools";
 
 type Movement = CreditMovement & { occurred_on: string; note: string | null };
@@ -80,20 +82,46 @@ function ServerCredits() {
     [movements, alerts, clients],
   );
   const selected = rows.find((row) => row.name === server);
+  const lastObservation=movements.find(m=>belongsToCreditPool(m.server,server)
+    &&m.kind==="adjustment"&&parsePanelCreditObservationNote(m.note)!==null);
+  const observedBalance=parsePanelCreditObservationNote(lastObservation?.note);
+  const typedPanelBalance=entry?.kind==="adjustment"
+    ?parseObservedPanelCreditBalance(quantity):null;
   const refresh = () => void qc.invalidateQueries({ queryKey: ["server-credit-movements"] });
-  const saveEntry = useMutation({ mutationFn: async ({ name, kind, count, date, description }: { name: string; kind: EntryKind; count: number; date: string; description: string }) => {
-    let delta = count;
-    let movementNote = description;
-    if (kind === "adjustment") {
-      const latest = await loadMovements(name);
-      delta = creditCorrection(latest, count);
-      if (delta === 0) return "O saldo já está correto. Nenhuma alteração necessária.";
-      movementNote = `Saldo corrigido de ${creditBalance(latest)} para ${count}${description ? ` · ${description}` : ""}`;
-    }
-    const { error } = await supabase.from("server_credit_movements").insert({ server: name, kind, quantity: delta, occurred_on: kind === "adjustment" ? toISODate(today()) : date, note: movementNote || null });
-    if (error) throw error;
-    return kind === "adjustment" ? `Saldo corrigido para ${count} créditos.` : "Movimentação registrada.";
-  }, onSuccess: (message) => { refresh(); setEntry(null); setNotice(message); }, onError: (error: Error) => setNotice(`Não foi possível salvar: ${error.message}`) });
+  const saveEntry = useMutation({
+    mutationFn: async ({ name, kind, count, date, description,observed }: {
+      name: string; kind: EntryKind; count: number; date: string; description: string;
+      observed?:string;
+    }) => {
+      let delta = count;
+      let movementNote = description;
+      if (kind === "adjustment") {
+        const balance=observed===undefined?null:parseObservedPanelCreditBalance(observed);
+        if(!balance||balance.wholeCycles!==count)throw Error("Saldo informado no painel é inválido.");
+        const latest = await loadMovements(name);
+        const previous=creditBalance(latest);
+        delta = creditCorrection(latest, count);
+        movementNote=panelCreditObservationNote(balance,previous,description);
+        // Record even a zero-difference observation so the last owner-confirmed
+        // supplier balance is visible without inventing a new purchase.
+      }
+      const { error } = await supabase.from("server_credit_movements").insert({
+        server:name,kind,quantity:delta,
+        occurred_on:kind==="adjustment"?toISODate(today()):date,
+        note:movementNote||null,
+      });
+      if(error)throw error;
+      return kind==="adjustment"
+        ? `Saldo do painel conferido: ${formatObservedPanelCreditBalance(parseObservedPanelCreditBalance(observed??"")!.exact)}; ${count} ciclos inteiros utilizáveis. Não houve consulta automática ao fornecedor.`
+        :"Movimentação registrada.";
+    },
+    onSuccess: (message) => {
+      refresh();
+      setEntry(null);
+      setNotice(message);
+    },
+    onError: (error: Error) => setNotice(`Não foi possível salvar: ${error.message}`),
+  });
   const saveMinimum = useMutation({ mutationFn: async (value: number) => {
     const { error } = await supabase.from("server_credit_alerts").upsert({ server, minimum_balance: value });
     if (error) throw error;
@@ -102,11 +130,20 @@ function ServerCredits() {
   const submitEntry = (event: FormEvent) => {
     event.preventDefault();
     if (!entry) return;
-    const count = Number(quantity);
-    if (!Number.isSafeInteger(count) || count < 0 || (entry.kind === "purchase" && count === 0) || count > 1000000 || !/^\d{4}-\d{2}-\d{2}$/.test(entryDate)) {
-      setNotice("Informe uma quantidade inteira válida e uma data."); return;
+    const observed=entry.kind==="adjustment"
+      ?parseObservedPanelCreditBalance(quantity):null;
+    const count=observed?observed.wholeCycles:Number(quantity);
+    if ((entry.kind==="adjustment"&&!observed)
+      || !Number.isSafeInteger(count)||count<0
+      || (entry.kind==="purchase"&&count===0)||count>1000000
+      || !/^\d{4}-\d{2}-\d{2}$/.test(entryDate)) {
+      setNotice("Informe um saldo válido: por exemplo 4,14 ou 4. Compras e saldos iniciais continuam em créditos inteiros.");
+      return;
     }
-    saveEntry.mutate({ name: entry.server, kind: entry.kind, count, date: entryDate, description: note.trim() });
+    saveEntry.mutate({
+      name:entry.server,kind:entry.kind,count,date:entryDate,
+      description:note.trim(),...(observed?{observed:quantity}:{}),
+    });
   };
   const error = movementsQuery.isError || alertsQuery.isError || clientsQuery.isError;
   const loading = movementsQuery.isLoading || alertsQuery.isLoading || clientsQuery.isLoading;
@@ -151,10 +188,18 @@ function ServerCredits() {
               <div className="flex flex-wrap gap-2">
                 {!selected.configured && <Button onClick={() => openEntry(server, "initial")}><Plus /> Saldo inicial</Button>}
                 <Button variant="outline" className="border-line bg-panel text-cyan" onClick={() => openEntry(server, "purchase")}><Plus /> Registrar compra</Button>
-                <Button variant="outline" className="border-line bg-panel text-mist" disabled={!selected.configured} onClick={() => openEntry(server, "adjustment")}><Minus /> Corrigir saldo atual</Button>
+                <Button variant="outline" className="border-cyan/40 bg-cyan/10 text-cyan" disabled={!selected.configured} onClick={() => openEntry(server, "adjustment")}>
+                    <Minus /> Conferir saldo do painel
+                  </Button>
               </div>
             </div>
             <div className="mt-3 flex flex-wrap gap-3 text-xs text-mist">
+                {observedBalance!==null&&lastObservation&&
+                  <span className="w-full rounded-lg bg-cyan/5 px-3 py-2 ring-1 ring-cyan/20">
+                    Última conferência manual: <strong className="text-frost">{formatObservedPanelCreditBalance(observedBalance)}</strong> créditos no painel
+                    {" · "}registrado em {formatDate(lastObservation.occurred_on)}.
+                    {" "}Não é consulta ao vivo.
+                  </span>}
               <span>{selected.totalClients} {selected.totalClients === 1 ? "cliente cadastrado" : "clientes cadastrados"}</span>
               <span>{selected.five} {selected.five === 1 ? "renovação prevista" : "renovações previstas"} até 5 dias</span>
               {selected.configured && selected.shortageFive > 0 && (
@@ -196,12 +241,36 @@ function ServerCredits() {
     </div>
     {entry && <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-background/85 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget && !saveEntry.isPending) setEntry(null); }}>
       <section role="dialog" aria-modal="true" aria-label="Movimentação de créditos" className="w-full max-w-md rounded-md border border-line bg-panel p-5">
-        <div className="flex items-center justify-between gap-2"><h2 className="font-display text-xl font-semibold">{entry.kind === "initial" ? "Saldo inicial" : entry.kind === "purchase" ? "Registrar compra" : "Corrigir saldo atual"} · {creditPoolLabel(entry.server)}</h2><Button size="icon" variant="ghost" aria-label="Fechar" onClick={() => setEntry(null)} disabled={saveEntry.isPending}><X /></Button></div>
+        <div className="flex items-center justify-between gap-2"><h2 className="font-display text-xl font-semibold">{entry.kind === "initial" ? "Saldo inicial" : entry.kind === "purchase" ? "Registrar compra" : "Conferir saldo do painel"} · {creditPoolLabel(entry.server)}</h2><Button size="icon" variant="ghost" aria-label="Fechar" onClick={() => setEntry(null)} disabled={saveEntry.isPending}><X /></Button></div>
         <form onSubmit={submitEntry} className="mt-5 space-y-4">
-          <label className={label}>{entry.kind === "adjustment" ? "Saldo atual no servidor" : "Quantidade de créditos"}<input autoFocus required type="number" step="1" min={0} max={1000000} value={quantity} onChange={(event) => setQuantity(event.target.value)} className={field} /></label>
-          {entry.kind === "adjustment" ? <p className="text-sm text-mist">Digite o total de créditos que aparece agora no servidor, inclusive zero. Esse será o saldo final; a diferença será registrada automaticamente no histórico.</p> : entry.kind === "initial" ? <p className="text-sm text-mist">Informe os créditos disponíveis agora no servidor. Somente movimentações registradas após este saldo inicial serão somadas ou descontadas.</p> : <label className={label}>Data<input required type="date" value={entryDate} onChange={(event) => setEntryDate(event.target.value)} className={field} /></label>}
+          <label className={label}>{entry.kind==="adjustment"?"Saldo que aparece no painel (ex.: 4,14)":"Quantidade de créditos"}
+            <input autoFocus required
+              type={entry.kind==="adjustment"?"text":"number"}
+              inputMode={entry.kind==="adjustment"?"decimal":"numeric"}
+              step={entry.kind==="adjustment"?undefined:"1"} min={entry.kind==="adjustment"?undefined:0}
+              max={entry.kind==="adjustment"?undefined:1000000}
+              placeholder={entry.kind==="adjustment"?"4,14":undefined}
+              value={quantity} onChange={(event)=>setQuantity(event.target.value)} className={field} />
+          </label>
+          {entry.kind==="adjustment"
+            ?<div className="rounded-lg bg-cyan/5 p-3 text-sm text-mist ring-1 ring-cyan/20">
+              <p>Informe o saldo do <strong className="text-frost">mesmo servidor</strong> que está selecionado acima. A MaxFlix calculará a diferença e guardará a conferência no histórico.</p>
+              {typedPanelBalance
+                ?<p className="mt-2 text-cyan">
+                  Painel: <strong>{formatObservedPanelCreditBalance(typedPanelBalance.exact)}</strong>
+                  {" · "}MaxFlix: <strong>{typedPanelBalance.wholeCycles} ciclos inteiros</strong>
+                  {typedPanelBalance.fraction>0&&" (fração preservada, sem arredondar para cima)"}
+                </p>
+                :quantity.trim()&&<p className="mt-2 text-warn">Use um número como 4,14 ou 4 (até 2 casas decimais).</p>}
+              <p className="mt-2 text-xs">Conferência manual, não consulta automática. Não renova clientes nem compra créditos.</p>
+            </div>
+            :entry.kind==="initial"
+              ?<p className="text-sm text-mist">Informe os créditos inteiros disponíveis agora no servidor. Movimentações anteriores ao saldo inicial permanecem no histórico.</p>
+              :<label className={label}>Data<input required type="date" value={entryDate} onChange={(event) => setEntryDate(event.target.value)} className={field}/></label>}
           <label className={label}>Observação (opcional)<input maxLength={200} value={note} onChange={(event) => setNote(event.target.value)} className={field} /></label>
-          <Button type="submit" disabled={saveEntry.isPending} className="w-full">{saveEntry.isPending ? "Salvando…" : "Salvar"}</Button>
+          <Button type="submit" disabled={saveEntry.isPending||(entry.kind==="adjustment"&&!typedPanelBalance)} className="w-full">
+            {saveEntry.isPending?"Salvando…":entry.kind==="adjustment"?"Conferir e sincronizar saldo":"Salvar"}
+          </Button>
         </form>
       </section>
     </div>}
