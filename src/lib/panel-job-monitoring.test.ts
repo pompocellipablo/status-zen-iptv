@@ -1,5 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {
   panelCheckBatch,
   readHiddenPanelJobIds,
@@ -67,5 +68,32 @@ describe("Painel Recarga sequential batch", () => {
     );
     assert.deepEqual(summary, { confirmed: 1, pending: 1, failed: 1 });
     assert.deepEqual(progress, [1, 2, 3]);
+  });
+});
+
+describe("Persistent owner-only dismissal of Painel Recarga notices",()=>{
+  const migration=readFileSync(new URL("../../supabase/migrations/20261204143000_panel_job_notice_dismissals.sql",import.meta.url),"utf8");
+  const ui=readFileSync(new URL("../routes/_authenticated/renovacoes.tsx",import.meta.url),"utf8");
+  test("stores only the dismissed job reference, never deletes provider history",()=>{
+    assert.match(migration,/CREATE TABLE IF NOT EXISTS public\.panel_job_notice_dismissals/);
+    assert.match(migration,/job_id uuid PRIMARY KEY REFERENCES public\.external_renewal_jobs\(id\)/);
+    assert.match(migration,/ENABLE ROW LEVEL SECURITY/);
+    assert.match(migration,/Owner views panel notice dismissals/);
+    assert.match(migration,/Owner dismisses panel notices/);
+    assert.match(migration,/Owner restores panel notices/);
+    assert.match(migration,/auth\.uid\(\)/);
+    assert.match(migration,/REVOKE ALL .* FROM anon/);
+    assert.doesNotMatch(migration,/DELETE FROM public\.external_renewal_jobs/);
+  });
+  test("one-tap Excluir persists via the owner's database and supports restoring",()=>{
+    assert.match(ui,/queryKey:\["panel-job-notice-dismissals"\]/);
+    assert.match(ui,/db\.from\("panel_job_notice_dismissals"\)\.insert/);
+    assert.match(ui,/db\.from\("panel_job_notice_dismissals"\)\.delete/);
+    assert.match(ui,/Excluir notificação de/);
+    assert.match(ui,/Notificações excluídas/);
+    assert.match(ui,/Restaurar/);
+    assert.match(ui,/allOutstandingExternalJobs\.filter\(job => !hiddenJobIds\.has\(job\.id\)\)/);
+    assert.doesNotMatch(ui,/setItem\(HIDDEN_PANEL_JOBS_KEY/);
+    assert.doesNotMatch(ui,/from\("external_renewal_jobs"\)\.delete/);
   });
 });
