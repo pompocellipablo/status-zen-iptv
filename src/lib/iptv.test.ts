@@ -110,6 +110,6 @@ describe("Novo servidor Fire", () => {
   });
   test("não habilita renovação automática no Painel Recarga sem API homologada", () => {
     assert.equal(panelRouteForClient("Fire"),null);
-    assert.equal(PANEL_GENERAL_SERVERS.some(server=>server==="Fire"),false);
+    assert.equal(new Set<string>(PANEL_GENERAL_SERVERS).has("Fire"),false);
   });
 });
