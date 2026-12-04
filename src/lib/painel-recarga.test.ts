@@ -1331,6 +1331,32 @@ describe("New prepaid receipts — AntonioGarcia Now regression (no real request
 });
 
 
+describe("Renovação trimestral: confirmação sempre mostra retorno ao proprietário",()=>{
+  const screen=readFileSync(new URL("../routes/_authenticated/renovacoes.tsx",import.meta.url),"utf8");
+  it("never silently ignores changed rollout authorization or a concurrent renewal",()=>{
+    assert.match(screen,/autorização da renovação integrada indisponível/);
+    assert.match(screen,/outra renovação está em andamento/);
+    assert.match(screen,/Nenhum pedido duplicado enviado/);
+  });
+  it("does not send a quarterly renewal before confirmation, but always explains why the button did not proceed",()=>{
+    assert.match(screen,/const pilotIssue =/);
+    assert.match(screen,/paidValue<=0/);
+    assert.match(screen,/!paymentConfirmed/);
+    assert.match(screen,/Marque a confirmação de que recebeu o valor integral/);
+    assert.match(screen,/setPilotClicked\(true\)/);
+    assert.match(screen,/if\(pilotIssue\|\|saving\|\|pilotSubmitting\|\|!onConfirmPilot\)return/);
+    assert.match(screen,/await onConfirmPilot\(\{months:effectiveMonths/);
+    assert.match(screen,/disabled=\{saving\|\|pilotSubmitting\}/);
+    assert.match(screen,/pilotClicked&&pilotIssue&&<p role="alert"/);
+  });
+  it("shows provider preflight and validation errors in the SAME open modal",()=>{
+    assert.match(screen,/feedback=\{notice\}/);
+    assert.match(screen,/pilotClicked&&!pilotIssue&&feedback&&<p role="alert"/);
+    assert.match(screen,/setNotice\(null\);\s*return confirmPanelPilot\(renewing, opts\)/);
+    assert.match(screen,/const \[pilotSubmitting,setPilotSubmitting\] = useState\(false\)/);
+  });
+});
+
 describe("Novo pacote trimestral após saldo anterior zerado (GF)",()=>{
   const today="2026-12-04";
   const client={server:"GF",due_date:today,financial_due_date:today,
