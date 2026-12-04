@@ -1,6 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { isPackageCovered, isPanelAuditEligible, planPanelDateCorrection, renewalDates, renewalMessageLink, type Client } from "./iptv";
+import { isPackageCovered, isPanelAuditEligible, planPanelDateCorrection, renewalDates, renewalMessageLink, SERVERS, SERVER_COSTS, type Client } from "./iptv";
+import { PANEL_GENERAL_SERVERS,panelRouteForClient } from "./painel-recarga";
 
 describe("datas da renovação", () => {
   const renewalDay = new Date(2026, 8, 27);
@@ -98,5 +99,17 @@ describe("mensagem de renovação", () => {
       const url = new URL(renewalMessageLink({ ...client, due_date }, "Normal {nome}", "Venceu {nome}", base));
       assert.equal(url.searchParams.get("text"), "Normal Ana");
     }
+  });
+});
+
+describe("Novo servidor Fire", () => {
+  test("aparece no cadastro de clientes com custo de R$ 6 por ciclo", () => {
+    assert.ok(SERVERS.includes("Fire"));
+    assert.equal(SERVER_COSTS.Fire,6);
+    assert.equal(SERVERS.filter(s=>s==="Fire").length,1);
+  });
+  test("não habilita renovação automática no Painel Recarga sem API homologada", () => {
+    assert.equal(panelRouteForClient("Fire"),null);
+    assert.equal(PANEL_GENERAL_SERVERS.some(server=>server==="Fire"),false);
   });
 });
