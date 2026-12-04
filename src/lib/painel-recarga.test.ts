@@ -318,7 +318,7 @@ describe("Rollout opt-in guards (no real requests)",()=>{
     assert.equal(broadPanelRenewalEligible({...current,server:"Elite"},"2026-11-10"),false);
     assert.equal(broadPanelRenewalEligible({...current,due_date:"2026-11-09",financial_due_date:"2026-11-09"},"2026-11-10"),false);
     assert.equal(broadPanelRenewalEligible({...current,access_type:"meu_acesso"},"2026-11-10"),false);
-    assert.equal(broadPanelRenewalEligible({...current,paid:0},"2026-11-10"),false);
+    assert.equal(broadPanelRenewalEligible({...current,paid:0},"2026-11-10"),true); // somente pacote novo pago e explicitamente confirmado
     assert.equal(broadPanelRenewalEligible({...current,cost:0},"2026-11-10"),false);
   });
   it("general mode preserves prepaid coverage and requires a complete next cycle",()=>{
@@ -805,9 +805,10 @@ describe("Supervised pilot UI safety",()=>{
     assert.match(handler,/Concilie o saldo do pacote antes de renovar no painel/);
   });
   it("tracks external status with the same job, not another confirm call",()=>{
-    const check=screen.slice(screen.indexOf("const verifyExternalPilotJob=async"),screen.indexOf("const confirmPanelPilot=async"));
+    const check=screen.slice(screen.indexOf("const checkExternalPilotJob=async"),screen.indexOf("const confirmPanelPilot=async"));
     assert.match(check,/mode:"check"/);
     assert.doesNotMatch(check,/confirm:true/);
+    assert.match(check,/verifyExternalPilotJob=async/);
     assert.match(screen,/queryKey:\["external-renewal-jobs"\],[\s\S]*?enabled:true/);
   });
 });
@@ -1101,7 +1102,8 @@ describe("Exact LealPaulo six-month pilot (no provider calls)",()=>{
     assert.match(edge,/lealPauloPrepaidSecondIssue\(customer,values\)/);
     assert.match(edge,/PAINEL_RECARGA_LIVE_ENABLED/);
     assert.match(edge,/if\(mode==="renew"&&!rolloutAuthorized&&!legacyPilotAuthorized&&!freeAuthorized&&!overdueAuthorized&&!generalOverdueAuthorized&&!zeroAuthorized\)/);
-    assert.match(screen,/pilotPackage6\s*\?\s*6\s*:\s*1/);
+    assert.match(screen,/pilotPackage6\s*\?\s*6\s*:/);
+    assert.match(screen,/client\.paid===0&&client\.financial_due_date===client\.due_date \? 3 : 1/);
     assert.match(screen,/const isScopedPackageCandidate=/);
     assert.match(screen,/ROLLOUT_CANARY_SERVERS\.has\(c\.server\)/);
     assert.match(screen,/opts\.months!==6\|\|opts\.paid!==150/);
@@ -1319,11 +1321,68 @@ describe("New prepaid receipts — AntonioGarcia Now regression (no real request
     assert.equal((sql.match(/INSERT INTO public\.payments/g)??[]).length,1);
     assert.match(sql,/v_payment_amount,v_payment_cost/);
     assert.match(sql,/v_prev_paid<>COALESCE\(NULLIF\(v_client.prev_paid,0\),v_client.paid\)/);
-    assert.match(sql,/v_months IN \(6,12\) AND v_values->>'paymentConfirmed'='true'\s+THEN 'pacote_pago'/);
+    assert.match(sql,/v_months IN \(3,6,12\) AND v_values->>'paymentConfirmed'='true'\s+THEN 'pacote_pago'/);
     assert.match(sql,/v_payment_cost<>v_cost\*v_months/);
     assert.match(sql,/v_client.due_date\+make_interval\(months=>v_months\)/);
     assert.match(sql,/'renewal',-1/);
     assert.match(sql,/v_balance-v_reserved<1 THEN RETURN false/);
     assert.doesNotMatch(sql,/UPDATE public\.payments|DELETE FROM public\.payments/);
+  });
+});
+
+
+describe("Novo pacote trimestral após saldo anterior zerado (GF)",()=>{
+  const today="2026-12-04";
+  const client={server:"GF",due_date:today,financial_due_date:today,
+    access_type:"padrao",paid:0,cost:6,prev_paid:0,prev_cost:6};
+  const quarterly={months:3,dueDate:"2027-01-04",financialDueDate:"2027-03-04",
+    cost:6,monthlyPaid:0,prevPaid:0,paymentAmount:90,paymentCost:18,paymentConfirmed:true};
+
+  it("aceita um pagamento de 3 meses para as listas sem pagamento anterior",()=>{
+    assert.equal(broadPanelRenewalEligible(client,today),true);
+    assert.equal(rolloutRenewalIssue(client,quarterly),null);
+    assert.equal(validatePanelRenewalDraft(client,quarterly,today),null);
+    assert.equal(financialTransitionError(client,quarterly),null);
+    assert.deepEqual(confirmedRenewalDatesFromPanel(client,quarterly,
+      "04/01/2027","04/12/2026",today),{
+        dueDate:"2027-01-04",financialDueDate:"2027-03-04",blockedReason:null
+      });
+    assert.deepEqual(buildPanelRecargaBody("AntonioMartins",false),
+      {usuario:"AntonioMartins",ciclos:1});
+  });
+
+  it("bloqueia pagamento ausente, não confirmado, parcelas erradas e mensalidade gratuita",()=>{
+    for(const v of [
+      {...quarterly,paymentAmount:0},
+      {...quarterly,paymentConfirmed:false},
+      {...quarterly,paymentCost:6},
+      {...quarterly,monthlyPaid:30},
+      {...quarterly,months:6,financialDueDate:"2027-06-04",paymentCost:36},
+      {...quarterly,months:1,financialDueDate:"2027-01-04",monthlyPaid:0,paymentAmount:0,paymentCost:6}
+    ])assert.ok(rolloutRenewalIssue(client,v));
+  });
+
+  it("não libera contas gratuitas, Elite, vencidas nem crédito sem custo",()=>{
+    for(const c of [
+      {...client,access_type:"gratuidade"},
+      {...client,access_type:"meu_acesso"},
+      {...client,server:"Elite"},
+      {...client,cost:0},
+      {...client,due_date:"2026-12-03",financial_due_date:"2026-12-03"}
+    ])assert.equal(broadPanelRenewalEligible(c,today),false);
+  });
+
+  it("interface e SQL preservam separação técnica/financeira e exigem confirmação",()=>{
+    const ui=readFileSync(new URL("../routes/_authenticated/renovacoes.tsx",import.meta.url),"utf8");
+    const edge=readFileSync(new URL("../../supabase/functions/painel-recarga-renovar/index.ts",import.meta.url),"utf8");
+    const sql=readFileSync(new URL("../../docs/sql/prepaid-package-settlement.sql",import.meta.url),"utf8");
+    assert.match(ui,/Novo pacote pago \(3 meses\)/);
+    assert.match(ui,/\[3,6,12\]\.includes\(opts\.months\)/);
+    assert.match(ui,/\[3,6,12\]\.includes\(effectiveMonths\)/);
+    assert.match(edge,/\[3,6,12\]\.includes\(values\.months\)/);
+    assert.match(sql,/v_months IN \(3,6,12\)/);
+    assert.match(sql,/v_values->>'paymentConfirmed' IS DISTINCT FROM 'true'/);
+    assert.match(sql,/v_months=3 AND v_client\.paid=0/);
+    assert.match(sql,/VALUES[\s\S]*'renewal',-1/);
   });
 });

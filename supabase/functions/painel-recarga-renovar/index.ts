@@ -189,7 +189,7 @@ Deno.serve(async(request)=>{
   // New package receipts use the same safe checks in preview and again
   // before reserving a job. No provider calls or financial writes here.
   const packageReadinessIssue=async(values:Options,preview=false):Promise<string|null>=>{
-    if(![6,12].includes(values.months)||customer.financial_due_date!==customer.due_date)
+    if(![3,6,12].includes(values.months)||customer.financial_due_date!==customer.due_date)
       return null;
     if(!generalEnabled||!broadPanelRenewalEligible(customer,overdueDay))
       return "Cliente fora da liberação de pacotes pagos ativos.";
@@ -617,7 +617,7 @@ Deno.serve(async(request)=>{
       message:"Pedido exige conciliação manual; não enviar outra renovação."});
   if(job.state==="external_confirmed")return await syncLocal();
   if(mode==="check"&&job.local_values.paymentConfirmed===true
-    &&[6,12].includes(job.local_values.months))
+    &&[3,6,12].includes(job.local_values.months))
     return reply(409,{ok:false,needsReview:true,providerRequestSent:false,
       message:"Pacote com pedido não confirmado: concilie o pedido original sem reenviar ao fornecedor."});
   if(mode==="renew"&&!createdHere&&["created","waiting","uncertain"].includes(job.state))

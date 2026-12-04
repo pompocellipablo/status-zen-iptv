@@ -78,7 +78,8 @@ const isGeneralTarget=(client:Client,config:PanelPilotConfig|undefined)=>
   &&Number(client.cost)>0
   &&!!client.financial_due_date&&client.due_date>=toISODate(today())
   &&client.financial_due_date>=client.due_date
-  &&((client.financial_due_date===client.due_date&&Number(client.paid)>0)
+  &&((client.financial_due_date===client.due_date&&(Number(client.paid)>0
+    ||(client.access_type==="padrao"&&Number(client.paid)===0)))
     ||(client.financial_due_date>client.due_date
       &&client.financial_due_date>=nextDueDate(client.due_date)));
 const isRolloutTarget=(client:Client,config:PanelPilotConfig|undefined)=>
@@ -89,7 +90,9 @@ const isRolloutTarget=(client:Client,config:PanelPilotConfig|undefined)=>
     &&!!panelRouteForClient(client.server)
     &&(client.access_type==="padrao"||client.access_type==="pacote_pago")
     &&!!client.financial_due_date
-    &&(Number(client.paid)>0||client.financial_due_date>client.due_date))
+    &&(Number(client.paid)>0||client.financial_due_date>client.due_date
+      ||(client.access_type==="padrao"&&Number(client.paid)===0
+        &&client.financial_due_date===client.due_date)))
   ||isGeneralTarget(client,config);
 const isOverdueTarget=(client:Client,config:PanelPilotConfig|undefined)=>
   config?.generalEnabled===true
@@ -875,7 +878,8 @@ function Painel() {
     const overdueExact=isOverdueTarget(client,pilotTargetsQuery.data);
     const overdue=overdueGeneral||overdueExact;
     const unpaid=target?.kind==="unpaid";
-    const zeroGeneral=isGeneralZeroTarget(client,pilotTargetsQuery.data)&&!unpaid;
+    const zeroGeneral=isGeneralZeroTarget(client,pilotTargetsQuery.data)&&!unpaid
+      &&opts.months===1&&opts.paid===0&&opts.paymentConfirmed!==true;
     const package6=target?.kind==="package6";
     const prepaid2=target?.kind==="prepaid2";
     if(prepaid2){
@@ -942,8 +946,8 @@ function Painel() {
       // Production rollout requires the separate server switch (checked
       // again by the Edge Function) and only paid standard accounts.
       const prepaid=!!client.financial_due_date&&client.financial_due_date>client.due_date;
-      const paidMonth=opts.months===1&&opts.paid===client.paid&&opts.monthlyPaid===client.paid;
-      const paidPackage=[6,12].includes(opts.months)&&opts.paid>0&&opts.monthlyPaid===0&&opts.paymentConfirmed===true;
+      const paidMonth=opts.months===1&&opts.paid>0&&opts.paid===client.paid&&opts.monthlyPaid===client.paid;
+      const paidPackage=[3,6,12].includes(opts.months)&&opts.paid>0&&opts.monthlyPaid===0&&opts.paymentConfirmed===true;
       const covered=prepaid&&opts.months===1&&opts.paid===0&&opts.monthlyPaid===0;
       if(!isRolloutTarget(client,pilotTargetsQuery.data)
         ||opts.monthlyCost!==client.cost
@@ -980,7 +984,7 @@ function Painel() {
       prevPaid:unpaid?0:(zeroGeneral?client.prev_paid:(covered?client.prev_paid:(opts.months>1?client.prev_paid||client.paid:opts.monthlyPaid))),
       paymentAmount:unpaid?0:(covered?0:opts.paid),
       paymentCost:unpaid?0:(covered?0:opts.cost),
-      ...(!covered&&[6,12].includes(opts.months)&&!target?{paymentConfirmed:opts.paymentConfirmed===true}:{}),
+      ...(!covered&&[3,6,12].includes(opts.months)&&!target?{paymentConfirmed:opts.paymentConfirmed===true}:{}),
       ...(unpaid?{pilotKind:"unpaid" as const}:{}),
       ...(zeroGeneral?{pilotKind:"zero_active" as const}:{}),
       ...(overdue&&paymentDate?{pilotKind:"overdue" as const,paymentDate}:{}),
@@ -1785,6 +1789,11 @@ function Painel() {
       {zeroRenewing && (
         <ZeroRevenueConfirmationDialog client={zeroRenewing} saving={renewingBusy}
           onCancel={()=>setZeroRenewing(null)}
+          onStartPaidPackage={isRolloutTarget(zeroRenewing,pilotTargetsQuery.data)?()=>{
+            const client=zeroRenewing;
+            setZeroRenewing(null);
+            setRenewing(client);
+          }:undefined}
           onConfirm={()=>{
             const client=zeroRenewing;
             setZeroRenewing(null);
@@ -1986,8 +1995,9 @@ function ManualRecoveryDialog({client,saving,onCancel,onConfirm}:{
   </div>;
 }
 
-function ZeroRevenueConfirmationDialog({client,saving,onCancel,onConfirm}:{
+function ZeroRevenueConfirmationDialog({client,saving,onCancel,onConfirm,onStartPaidPackage}:{
   client:Client;saving:boolean;onCancel:()=>void;onConfirm:()=>void;
+  onStartPaidPackage?:(()=>void)|undefined;
 }){
   const [approved,setApproved]=useState(false);
   const unitCost=Number(client.cost)>0?Number(client.cost):Number(client.prev_cost);
@@ -2007,6 +2017,10 @@ function ZeroRevenueConfirmationDialog({client,saving,onCancel,onConfirm}:{
           onClick={onConfirm}>Pré-validar renovação</Button>
         <Button type="button" variant="outline" disabled={saving} onClick={onCancel}>Voltar</Button>
       </div>
+      {onStartPaidPackage&&<Button type="button" variant="outline" disabled={saving}
+        onClick={onStartPaidPackage} className="mt-3 w-full">
+        Novo pacote pago (3 meses)
+      </Button>}
     </section>
   </div>;
 }
@@ -2559,7 +2573,8 @@ function RenewDialog({
   const defaultCost = client.cost || client.prev_cost || SERVER_COSTS[client.server] || 0;
   const defaultPaid = pilotPrepaid2 ? 0 : client.paid || client.prev_paid || 0;
   const [paymentConfirmed, setPaymentConfirmed] = useState(false);
-  const [months, setMonths] = useState(pilotPackage6 ? 6 : 1);
+  const [months, setMonths] = useState(pilotPackage6 ? 6 :
+    (client.paid===0&&client.financial_due_date===client.due_date ? 3 : 1));
   const [cost, setCost] = useState(String(defaultCost).replace(".", ","));
   const [paid, setPaid] = useState(String(defaultPaid).replace(".", ","));
 
@@ -2681,7 +2696,7 @@ function RenewDialog({
         {onConfirmPilot&&<div className="mt-4 rounded-xl bg-warn/10 p-3 text-xs text-warn ring-1 ring-warn/25">
           <p>Envia apenas 1 ciclo técnico ao Painel Recarga. O técnico usa a data confirmada pelo servidor, e a cobertura financeira segue o período contratado. Exige sua confirmação.</p>
           <Button type="button" variant="outline" disabled={!validMonths||saving||(!pilotPrepaid2&&paidValue<=0)
-              ||(!pilotPackage6&&effectiveMonths>1&&(![6,12].includes(effectiveMonths)||!paymentConfirmed))
+              ||(!pilotPackage6&&effectiveMonths>1&&(![3,6,12].includes(effectiveMonths)||!paymentConfirmed))
               ||(pilotPackage6&&(effectiveMonths!==6||paidValue!==150||monthlyCost!==6.5))
               ||(pilotPrepaid2&&(effectiveMonths!==1||paidValue!==0||monthlyCost!==6.5))}
             onClick={()=>void onConfirmPilot({months:effectiveMonths,cost:totalCost,paid:paidValue,monthlyCost,monthlyPaid,paymentConfirmed})}

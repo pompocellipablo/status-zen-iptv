@@ -111,7 +111,10 @@ export function broadPanelRenewalEligible(
   const finance=panelDateToISO(client.financial_due_date??undefined);
   const today=panelDateToISO(todayISO);
   if(!due||!finance||!today||due<today||finance<due)return false;
-  if(finance===due)return Number.isFinite(client.paid)&&client.paid>0;
+  if(finance===due)return Number.isFinite(client.paid)
+    &&(client.paid>0||(client.paid===0&&client.access_type==="padrao"));
+  // A zero-priced standard account can start a NEW paid quarterly contract,
+  // but a monthly zero-revenue renewal must still use the dedicated flow.
   const nextDue=addMonthsISO(due,1);
   return !!nextDue&&finance>=nextDue;
 }
@@ -391,17 +394,20 @@ export function rolloutRenewalIssue(
       return "Pacote ativo: somente um ciclo técnico dentro da cobertura, sem outro pagamento.";
     return null;
   }
-  if(client.paid<=0||values.paymentAmount<=0)
+  if(values.paymentAmount<=0)
     return "Período financeiro novo exige pagamento positivo registrado.";
   if(values.months===1){
+    if(client.paid<=0)return "Plano mensal sem valor cadastrado: use o fluxo próprio, ou contrate um pacote trimestral pago.";
     if(values.paymentAmount!==client.paid||values.monthlyPaid!==client.paid||
        values.prevPaid!==client.paid||values.paymentCost!==client.cost||
        values.financialDueDate!==values.dueDate)
       return "Plano mensal: valor e custo devem coincidir com o cadastro, avançando as duas datas.";
     return null;
   }
-  if(values.months!==6&&values.months!==12)
-    return "Lote geral aceita apenas planos de 1, 6 ou 12 meses.";
+  if(![3,6,12].includes(values.months))
+    return "Lote geral aceita apenas planos de 1, 3, 6 ou 12 meses.";
+  if(client.paid===0&&(values.months!==3||client.access_type!=="padrao"))
+    return "Acesso com valor anterior zerado: apenas novo pacote trimestral pago e confirmado.";
   if(values.paymentConfirmed!==true)
     return "Confirme que o pagamento do pacote foi recebido e ainda não foi lançado.";
   if(values.monthlyPaid!==0||values.prevPaid!==previousPaid||
@@ -580,7 +586,7 @@ export function confirmedRenewalDatesFromPanel(
 
   // The receipt buys coverage from the original cycle base, not from a
   // provider-shifted technical expiry. Early payment never discards days.
-  const packageContract=values.months===6||values.months===12;
+  const packageContract=[3,6,12].includes(values.months);
   const financialDue=packageContract?addMonthsISO(client.due_date,values.months)
     :newDue===values.dueDate?panelDateToISO(values.financialDueDate):addMonthsISO(newDue,values.months-1);
   if(!financialDue || financialDue<newDue || (packageContract&&values.financialDueDate!==financialDue))

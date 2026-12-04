@@ -139,12 +139,12 @@ BEGIN
     END IF;
   END IF;
 
-  IF v_client.financial_due_date=v_client.due_date AND v_months IN (6,12)
-    AND v_values->>'paymentConfirmed'='true' THEN
+  IF v_client.financial_due_date=v_client.due_date AND v_months IN (3,6,12) THEN
     IF v_client.due_date<(v_job.created_at AT TIME ZONE 'America/Sao_Paulo')::date OR
        v_client.access_type NOT IN ('padrao','pacote_pago') OR
        v_client.server NOT IN ('Club','Five','Uniplay','UniP2P','Blade','Now','GF','Fast','All Play') OR
-       v_client.paid<=0 OR v_client.cost<=0 OR
+       (v_client.paid<=0 AND NOT (v_months=3 AND v_client.paid=0
+         AND v_client.access_type='padrao')) OR v_client.cost<=0 OR
        v_values->>'paymentConfirmed' IS DISTINCT FROM 'true' OR
        v_cost<>v_client.cost OR v_monthly_paid<>0 OR
        v_prev_paid<>COALESCE(NULLIF(v_client.prev_paid,0),v_client.paid) OR
@@ -164,7 +164,7 @@ BEGIN
 
   UPDATE public.clients
   SET access_type=CASE WHEN v_client.financial_due_date=v_client.due_date
-        AND v_months IN (6,12) AND v_values->>'paymentConfirmed'='true'
+        AND v_months IN (3,6,12) AND v_values->>'paymentConfirmed'='true'
         THEN 'pacote_pago' ELSE v_client.access_type END,
       due_date=v_job.new_due_date, financial_due_date=v_job.financial_due_date,
       cost=v_cost, paid=v_monthly_paid, prev_cost=v_cost, prev_paid=v_prev_paid
@@ -217,7 +217,7 @@ BEGIN
   IF v_job.state NOT IN ('created','waiting','uncertain','failed')
     OR v_job.provider_request_token IS NOT NULL THEN RETURN false; END IF;
   IF v_job.local_values->>'paymentConfirmed'='true'
-    AND v_job.local_values->>'months' IN ('6','12') THEN
+    AND v_job.local_values->>'months' IN ('3','6','12') THEN
     IF v_job.state<>'created' THEN RETURN false; END IF;
     v_pool:=CASE WHEN v_job.server IN ('Uniplay','UniP2P') THEN 'Uniplay' ELSE v_job.server END;
     PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('panel-package:'||v_pool,0));
