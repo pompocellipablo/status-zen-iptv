@@ -198,6 +198,28 @@ function Painel() {
   const [forecastOpen, setForecastOpen] = useState(false);
   const [serverReportOpen, setServerReportOpen] = useState(false);
   const [renewingBusy, setRenewingBusy] = useState(false);
+  // The native window.confirm() can be suppressed inside mobile/Lovable previews.
+  // Use an explicit in-app confirmation while preserving the preflight and
+  // duplicate-order protections before contacting the provider.
+  const [panelApprovalSummary,setPanelApprovalSummary] = useState<string|null>(null);
+  const panelApprovalResolver = useRef<((approved:boolean)=>void)|null>(null);
+  const providerRenewalInFlight = useRef(false);
+  const requestPanelApproval = (summary:string):Promise<boolean>=>new Promise(resolve=>{
+    if(panelApprovalResolver.current){resolve(false);return;}
+    panelApprovalResolver.current=resolve;
+    setPanelApprovalSummary(summary);
+  });
+  const resolvePanelApproval = (approved:boolean)=>{
+    const resolve=panelApprovalResolver.current;
+    panelApprovalResolver.current=null;
+    setPanelApprovalSummary(null);
+    resolve?.(approved);
+  };
+  useEffect(()=>()=>{ // No pending approval may survive page navigation.
+    const resolve=panelApprovalResolver.current;
+    panelApprovalResolver.current=null;
+    resolve?.(false);
+  },[]);
   const [checkingAll, setCheckingAll] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{checked:number;total:number}|null>(null);
   const [showHiddenJobs, setShowHiddenJobs] = useState(false);
@@ -1061,7 +1083,14 @@ function Painel() {
       "Esta confirmação pode gerar UM ciclo técnico real se a função estiver habilitada.",
       "Confirma o envio deste cliente específico?",
     ].join("\n");
-    if(!window.confirm(summary))return;
+    if(!(await requestPanelApproval(summary)))return;
+    // A real provider request is authorized only by the visible second tap.
+    // Guard synchronously against rapid repeated clicks, before React rerenders.
+    if(providerRenewalInFlight.current){
+      setNotice(client.name+": já existe envio ao painel em andamento. Verifique o pedido antes de tentar novamente.");
+      return;
+    }
+    providerRenewalInFlight.current=true;
     setRenewingBusy(true);
     try{
       const {data,error}=await supabase.functions.invoke("painel-recarga-renovar",{
@@ -1117,7 +1146,10 @@ function Painel() {
         +"Não faça uma segunda renovação sem consultar o pedido original. "
         +(error instanceof Error?error.message:""));
       setRenewing(null);
-    }finally{setRenewingBusy(false);}
+    }finally{
+      providerRenewalInFlight.current=false;
+      setRenewingBusy(false);
+    }
   };
 
   const confirmRenew = async (
@@ -1869,6 +1901,33 @@ function Painel() {
             : {})}
         />
       )}
+
+      {panelApprovalSummary!==null&&<div className="fixed inset-0 z-[90] overflow-y-auto bg-background/90 p-4 backdrop-blur-sm">
+        <section role="dialog" aria-modal="true" aria-labelledby="panel-approval-title"
+          className="mx-auto my-10 max-w-lg rounded-2xl bg-panel2 p-5 shadow-xl ring-1 ring-cyan/35">
+          <h2 id="panel-approval-title" className="font-display text-lg font-semibold text-frost">
+            Confirmar envio ao Painel Recarga
+          </h2>
+          <p className="mt-2 text-sm text-mist">
+            Pré-validação aprovada. Confira o resumo antes de autorizar a renovação real.
+          </p>
+          <div className="mt-4 whitespace-pre-wrap rounded-xl bg-panel px-4 py-3 text-sm leading-6 text-frost ring-1 ring-line">
+            {panelApprovalSummary}
+          </div>
+          <div className="mt-5 flex flex-col gap-3 sm:flex-row">
+            <Button type="button" disabled={renewingBusy||providerRenewalInFlight.current}
+              onClick={()=>resolvePanelApproval(true)}
+              className="min-h-12 flex-1 bg-cyan px-4 font-semibold text-background">
+              Confirmar e enviar 1 ciclo
+            </Button>
+            <Button type="button" variant="outline" disabled={renewingBusy}
+              onClick={()=>resolvePanelApproval(false)}
+              className="min-h-12 flex-1">
+              Cancelar sem renovar
+            </Button>
+          </div>
+        </section>
+      </div>}
 
       {reviewJob && <PreviousDueReviewDialog key={reviewJob.id}
         job={reviewJob} saving={renewingBusy}

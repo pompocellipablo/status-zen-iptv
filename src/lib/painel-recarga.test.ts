@@ -261,7 +261,7 @@ describe("Humberto overdue-paid one-client canary, no provider call",()=>{
     assert.match(edge,/state:"needs_review"/);
     assert.match(ui,/isOverdueTarget\(client,pilotTargetsQuery\.data\)/);
     assert.match(ui,/mode:"preflight"/);
-    assert.match(ui,/window\.confirm\(summary\)/);
+    assert.match(ui,/await requestPanelApproval\(summary\)/);
   });
 });
 
@@ -798,7 +798,7 @@ describe("Supervised pilot UI safety",()=>{
   });
   it("requires a named-client confirmation before making an external request",()=>{
     const handler=screen.slice(screen.indexOf("const confirmPanelPilot=async"),screen.indexOf("const confirmRenew = async"));
-    assert.match(handler,/window\.confirm\(summary\)/);
+    assert.match(handler,/await requestPanelApproval\(summary\)/);
     assert.match(handler,/mode:"renew",confirm:true,clientId:client\.id/);
     assert.match(handler,/Ciclos no servidor: 1/);
     assert.match(handler,/hasPrepaidCoverage&&!covered/);
@@ -876,8 +876,8 @@ describe("Read-only provider renewal preflight (no remote requests)",()=>{
     const end=screen.indexOf("const confirmRenew = async",begin);
     assert.ok(begin>0&&end>begin);
     const pilot=screen.slice(begin,end);
-    assert.ok(pilot.indexOf('mode:"preflight"')<pilot.indexOf("window.confirm(summary)"));
-    assert.ok(pilot.indexOf("window.confirm(summary)")<pilot.indexOf('mode:"renew"'));
+    assert.ok(pilot.indexOf('mode:"preflight"')<pilot.indexOf("await requestPanelApproval(summary)"));
+    assert.ok(pilot.indexOf("await requestPanelApproval(summary)")<pilot.indexOf('mode:"renew"'));
     assert.match(pilot,/preflight\.previewOnly!==true/);
     assert.match(pilot,/preflight\.providerRequestSent!==false/);
   });
@@ -1028,8 +1028,8 @@ describe("Batch pilot strict allowlist: a single setup for six providers",()=>{
     const pilot=screen.slice(screen.indexOf("const confirmPanelPilot=async"),
       screen.indexOf("const confirmRenew = async"));
     assert.ok(pilot.indexOf('mode:"preflight"')>=0);
-    assert.ok(pilot.indexOf('window.confirm(summary)')>pilot.indexOf('mode:"preflight"'));
-    assert.ok(pilot.indexOf('mode:"renew"')>pilot.indexOf('window.confirm(summary)'));
+    assert.ok(pilot.indexOf('await requestPanelApproval(summary)')>pilot.indexOf('mode:"preflight"'));
+    assert.ok(pilot.indexOf('mode:"renew"')>pilot.indexOf('await requestPanelApproval(summary)'));
   });
   it("keeps ordinary read-only preflight available to every client",()=>{
     const start=edge.indexOf('if(mode==="preflight"){');
@@ -1330,6 +1330,35 @@ describe("New prepaid receipts — AntonioGarcia Now regression (no real request
   });
 });
 
+
+describe("Confirmação do Painel Recarga funciona no celular e no preview Lovable",()=>{
+  const ui=readFileSync(new URL("../routes/_authenticated/renovacoes.tsx",import.meta.url),"utf8");
+  const start=ui.indexOf("const confirmPanelPilot=async (");
+  const end=ui.indexOf("const confirmRenew = async (",start);
+  const renewal=start>=0&&end>start?ui.slice(start,end):"";
+  it("no longer silently exits when native browser dialogs are blocked",()=>{
+    assert.ok(renewal.length>0,"integrated renewal handler must exist");
+    assert.doesNotMatch(renewal,/window\.confirm\(summary\)/);
+    assert.match(renewal,/await requestPanelApproval\(summary\)/);
+    assert.match(ui,/role="dialog" aria-modal="true" aria-labelledby="panel-approval-title"/);
+    assert.match(ui,/Confirmar e enviar 1 ciclo/);
+    assert.match(ui,/Cancelar sem renovar/);
+    assert.match(ui,/onClick=\{\(\)=>resolvePanelApproval\(true\)\}/);
+    assert.match(ui,/onClick=\{\(\)=>resolvePanelApproval\(false\)\}/);
+  });
+  it("preflights before the modal and only sends on explicit approval",()=>{
+    const preflight=renewal.indexOf('body:{mode:"preflight"');
+    const approval=renewal.indexOf("await requestPanelApproval(summary)");
+    const live=renewal.indexOf('body:{mode:"renew"');
+    assert.ok(preflight>=0&&approval>preflight&&live>approval);
+    assert.match(renewal,/providerRenewalInFlight\.current=true/);
+    assert.match(renewal,/if\(providerRenewalInFlight\.current\)/);
+    assert.match(renewal,/providerRenewalInFlight\.current=false/);
+    assert.match(renewal,/qc\.invalidateQueries\(\{queryKey:\["external-renewal-jobs"\]\}\)/);
+    assert.match(ui,/panelApprovalResolver\.current=null/);
+    assert.match(ui,/resolve\?\.\(false\)/);
+  });
+});
 
 describe("Renovação trimestral: confirmação sempre mostra retorno ao proprietário",()=>{
   const screen=readFileSync(new URL("../routes/_authenticated/renovacoes.tsx",import.meta.url),"utf8");
