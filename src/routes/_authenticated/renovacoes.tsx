@@ -59,7 +59,10 @@ type ExternalJobRow={id:string;client_id:string|null;client_name:string;login:st
   state:string;external_order_id:string|null;expected_due_date:string;external_message:string|null;
   external_http_status:number|null;new_due_date:string;financial_due_date:string};
 type PanelPilotConfig={targets:PanelPilotTarget[];rolloutTargets:PanelRolloutTarget[];rolloutEnabled:boolean;generalEnabled:boolean;generalServers:string[];overdueTarget:typeof HUMBERTO_OVERDUE_PILOT|null;generalOverdueEnabled:boolean;generalZeroEnabled:boolean};
-const ROLLOUT_CANARY_SERVERS=new Set(["Club","Five","Uniplay","UniP2P","Blade","Now","GF","Fast","All Play"]);
+// Fire has a documented Black route, but is NOT yet authorized for live
+// renewals. Show "Renovar manual" while supplier session and simulation
+// results are validated; do not silently mark a local renewal as integrated.
+const ROLLOUT_CANARY_SERVERS=new Set(["Club","Five","Uniplay","UniP2P","Blade","Now","GF","Fast","All Play","Fire"]);
 // UX-only allowlist obtained once from the owner-authorized Edge Function.
 // The private backend validates the same list independently on every renewal.
 const isPilotTarget=(client:Client,targets:readonly PanelPilotTarget[])=>

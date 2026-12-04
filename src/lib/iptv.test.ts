@@ -109,7 +109,7 @@ describe("Novo servidor Fire", () => {
     assert.equal(SERVERS.filter(s=>s==="Fire").length,1);
   });
   test("não habilita renovação automática no Painel Recarga sem API homologada", () => {
-    assert.equal(panelRouteForClient("Fire"),null);
+    assert.deepEqual(panelRouteForClient("Fire"),{kind:"iptv",panel:"black",path:"/renovar/iptv/black"});
     assert.equal(new Set<string>(PANEL_GENERAL_SERVERS).has("Fire"),false);
   });
 });
