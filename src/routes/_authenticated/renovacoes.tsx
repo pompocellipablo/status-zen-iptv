@@ -1997,7 +1997,7 @@ function ManualRecoveryDialog({client,saving,onCancel,onConfirm}:{
 
 function ZeroRevenueConfirmationDialog({client,saving,onCancel,onConfirm,onStartPaidPackage}:{
   client:Client;saving:boolean;onCancel:()=>void;onConfirm:()=>void;
-  onStartPaidPackage?:()=>void;
+  onStartPaidPackage?:(()=>void)|undefined;
 }){
   const [approved,setApproved]=useState(false);
   const unitCost=Number(client.cost)>0?Number(client.cost):Number(client.prev_cost);
