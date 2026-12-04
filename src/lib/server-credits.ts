@@ -78,5 +78,5 @@ export function parsePanelCreditObservationNote(note:string|null|undefined):numb
   if(!note?.startsWith(PANEL_CREDIT_OBSERVATION_PREFIX))return null;
   const tail=note.slice(PANEL_CREDIT_OBSERVATION_PREFIX.length);
   const match=/^([\d.,]+) créditos/.exec(tail);
-  return match?parseObservedPanelCreditBalance(match[1])?.exact??null:null;
+  return match?.[1]?parseObservedPanelCreditBalance(match[1])?.exact??null:null;
 }
