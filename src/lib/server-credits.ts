@@ -46,8 +46,9 @@ export type ObservedPanelCreditBalance = {
 
 export function parseObservedPanelCreditBalance(input:string):ObservedPanelCreditBalance|null {
   const raw=input.trim().replace(/\s/g,"");
-  if(!/^\d{1,7}(?:[.,]\d{1,2})?$/.test(raw))return null;
-  const value=Number(raw.replace(",","."));
+  const grouped=/^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(raw);
+  if(!grouped&&!/^\d{1,7}(?:[.,]\d{1,2})?$/.test(raw))return null;
+  const value=Number((grouped?raw.replace(/\./g,""):raw).replace(",","."));
   if(!Number.isFinite(value)||value<0||value>1000000)return null;
   const hundredths=Math.round(value*100);
   const wholeCycles=Math.floor(hundredths/100);
@@ -76,6 +77,6 @@ export function panelCreditObservationNote(
 export function parsePanelCreditObservationNote(note:string|null|undefined):number|null {
   if(!note?.startsWith(PANEL_CREDIT_OBSERVATION_PREFIX))return null;
   const tail=note.slice(PANEL_CREDIT_OBSERVATION_PREFIX.length);
-  const match=/^(\d{1,7},\d{2}) créditos/.exec(tail);
+  const match=/^([\d.,]+) créditos/.exec(tail);
   return match?parseObservedPanelCreditBalance(match[1])?.exact??null:null;
 }
