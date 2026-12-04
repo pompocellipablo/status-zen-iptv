@@ -261,7 +261,7 @@ describe("Humberto overdue-paid one-client canary, no provider call",()=>{
     assert.match(edge,/state:"needs_review"/);
     assert.match(ui,/isOverdueTarget\(client,pilotTargetsQuery\.data\)/);
     assert.match(ui,/mode:"preflight"/);
-    assert.match(ui,/window\.confirm\(summary\)/);
+    assert.match(ui,/await requestPanelApproval\(summary\)/);
   });
 });
 
@@ -798,7 +798,7 @@ describe("Supervised pilot UI safety",()=>{
   });
   it("requires a named-client confirmation before making an external request",()=>{
     const handler=screen.slice(screen.indexOf("const confirmPanelPilot=async"),screen.indexOf("const confirmRenew = async"));
-    assert.match(handler,/window\.confirm\(summary\)/);
+    assert.match(handler,/await requestPanelApproval\(summary\)/);
     assert.match(handler,/mode:"renew",confirm:true,clientId:client\.id/);
     assert.match(handler,/Ciclos no servidor: 1/);
     assert.match(handler,/hasPrepaidCoverage&&!covered/);
@@ -876,8 +876,8 @@ describe("Read-only provider renewal preflight (no remote requests)",()=>{
     const end=screen.indexOf("const confirmRenew = async",begin);
     assert.ok(begin>0&&end>begin);
     const pilot=screen.slice(begin,end);
-    assert.ok(pilot.indexOf('mode:"preflight"')<pilot.indexOf("window.confirm(summary)"));
-    assert.ok(pilot.indexOf("window.confirm(summary)")<pilot.indexOf('mode:"renew"'));
+    assert.ok(pilot.indexOf('mode:"preflight"')<pilot.indexOf("await requestPanelApproval(summary)"));
+    assert.ok(pilot.indexOf("await requestPanelApproval(summary)")<pilot.indexOf('mode:"renew"'));
     assert.match(pilot,/preflight\.previewOnly!==true/);
     assert.match(pilot,/preflight\.providerRequestSent!==false/);
   });
