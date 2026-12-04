@@ -20,7 +20,7 @@ import { visiblePanelJobs } from "@/lib/panel-job-visibility";
 import { PANEL_CHECKABLE_STATES, panelCheckBatch, runPanelCheckBatch, type PanelCheckResult } from "@/lib/panel-job-monitoring";
 import { panelRouteForClient,HUMBERTO_OVERDUE_PILOT,broadOverdueEligible,generalZeroActiveEligible,rolloutRenewalIssue } from "@/lib/painel-recarga";
 import { defaultClientSortMode, sortClients, type ClientSortMode } from "@/lib/client-sort";
-import { MessageCircle, MoreHorizontal, RefreshCw, Search, Trash2 } from "lucide-react";
+import { MessageCircle, MoreHorizontal, RefreshCw, Search, Trash2, X } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
