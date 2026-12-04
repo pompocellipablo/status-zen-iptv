@@ -217,7 +217,7 @@ BEGIN
   IF v_job.state NOT IN ('created','waiting','uncertain','failed')
     OR v_job.provider_request_token IS NOT NULL THEN RETURN false; END IF;
   IF v_job.local_values->>'paymentConfirmed'='true'
-    AND v_job.local_values->>'months' IN ('6','12') THEN
+    AND v_job.local_values->>'months' IN ('3','6','12') THEN
     IF v_job.state<>'created' THEN RETURN false; END IF;
     v_pool:=CASE WHEN v_job.server IN ('Uniplay','UniP2P') THEN 'Uniplay' ELSE v_job.server END;
     PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('panel-package:'||v_pool,0));
