@@ -64,6 +64,10 @@ describe("Conciliação de saldo de créditos reais do painel (informação manu
     assert.deepEqual(b,{exact:4.14,wholeCycles:4,fraction:0.14});
     assert.deepEqual(parseObservedPanelCreditBalance("4.14"),b);
     assert.equal(formatObservedPanelCreditBalance(b!.exact),"4,14");
+    assert.equal(parseObservedPanelCreditBalance("1.234,56")?.exact,1234.56);
+    assert.equal(parseObservedPanelCreditBalance("1.234,56")?.wholeCycles,1234);
+    assert.equal(parsePanelCreditObservationNote(
+      panelCreditObservationNote(parseObservedPanelCreditBalance("1.234,56")!,0)),1234.56);
     assert.equal(creditCorrection([initial],b!.wholeCycles),-10);
     const note=panelCreditObservationNote(b!,0,"Saldo confirmado na GF");
     assert.match(note,/Conferência manual do painel: 4,14/);
