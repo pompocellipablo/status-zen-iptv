@@ -805,9 +805,10 @@ describe("Supervised pilot UI safety",()=>{
     assert.match(handler,/Concilie o saldo do pacote antes de renovar no painel/);
   });
   it("tracks external status with the same job, not another confirm call",()=>{
-    const check=screen.slice(screen.indexOf("const verifyExternalPilotJob=async"),screen.indexOf("const confirmPanelPilot=async"));
+    const check=screen.slice(screen.indexOf("const checkExternalPilotJob=async"),screen.indexOf("const confirmPanelPilot=async"));
     assert.match(check,/mode:"check"/);
     assert.doesNotMatch(check,/confirm:true/);
+    assert.match(check,/verifyExternalPilotJob=async/);
     assert.match(screen,/queryKey:\["external-renewal-jobs"\],[\s\S]*?enabled:true/);
   });
 });
@@ -1101,7 +1102,8 @@ describe("Exact LealPaulo six-month pilot (no provider calls)",()=>{
     assert.match(edge,/lealPauloPrepaidSecondIssue\(customer,values\)/);
     assert.match(edge,/PAINEL_RECARGA_LIVE_ENABLED/);
     assert.match(edge,/if\(mode==="renew"&&!rolloutAuthorized&&!legacyPilotAuthorized&&!freeAuthorized&&!overdueAuthorized&&!generalOverdueAuthorized&&!zeroAuthorized\)/);
-    assert.match(screen,/pilotPackage6\s*\?\s*6\s*:\s*1/);
+    assert.match(screen,/pilotPackage6\s*\?\s*6\s*:/);
+    assert.match(screen,/client\.paid===0&&client\.financial_due_date===client\.due_date \? 3 : 1/);
     assert.match(screen,/const isScopedPackageCandidate=/);
     assert.match(screen,/ROLLOUT_CANARY_SERVERS\.has\(c\.server\)/);
     assert.match(screen,/opts\.months!==6\|\|opts\.paid!==150/);
@@ -1319,7 +1321,7 @@ describe("New prepaid receipts — AntonioGarcia Now regression (no real request
     assert.equal((sql.match(/INSERT INTO public\.payments/g)??[]).length,1);
     assert.match(sql,/v_payment_amount,v_payment_cost/);
     assert.match(sql,/v_prev_paid<>COALESCE\(NULLIF\(v_client.prev_paid,0\),v_client.paid\)/);
-    assert.match(sql,/v_months IN \(6,12\) AND v_values->>'paymentConfirmed'='true'\s+THEN 'pacote_pago'/);
+    assert.match(sql,/v_months IN \(3,6,12\) AND v_values->>'paymentConfirmed'='true'\s+THEN 'pacote_pago'/);
     assert.match(sql,/v_payment_cost<>v_cost\*v_months/);
     assert.match(sql,/v_client.due_date\+make_interval\(months=>v_months\)/);
     assert.match(sql,/'renewal',-1/);
