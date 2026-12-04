@@ -29,6 +29,7 @@ export const SERVERS = [
   "GF",
   "Blade",
   "Club",
+  "Fire",
 ] as const;
 
 export const SERVER_COSTS: Record<string, number | null> = {
@@ -42,6 +43,7 @@ export const SERVER_COSTS: Record<string, number | null> = {
   GF: 6,
   Blade: 6,
   Club: 6,
+  Fire: 6,
 };
 
 export const DEFAULT_TEMPLATE =
