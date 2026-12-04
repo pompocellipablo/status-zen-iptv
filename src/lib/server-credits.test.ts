@@ -82,7 +82,7 @@ describe("Conciliação de saldo de créditos reais do painel (informação manu
     assert.equal(parseObservedPanelCreditBalance("0")?.wholeCycles,0);
   });
   test("impede arredondamento para cima e entradas inválidas",()=>{
-    for(const [raw,whole] of [["4,99",4],["1,01",1],["1",1],["1000000",1000000],["0,01",0]]){
+    for(const [raw,whole] of ([["4,99",4],["1,01",1],["1",1],["1000000",1000000],["0,01",0]] as Array<[string,number]>)){
       assert.equal(parseObservedPanelCreditBalance(raw)?.wholeCycles,whole);
     }
     for(const raw of ["-1","4,141","4.1.4","","NaN","Infinity","1e2","1000000,01","4abc"]){
