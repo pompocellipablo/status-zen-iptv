@@ -889,8 +889,14 @@ function Painel() {
     opts:{months:number;cost:number;paid:number;monthlyCost:number;monthlyPaid:number;paymentConfirmed?:boolean},
     paidOn?:string,
   )=>{
-    if(!isExternalTarget(client,pilotTargetsQuery.data)||!panelRouteForClient(client.server))return;
-    if(renewingBusy)return;
+    if(!isExternalTarget(client,pilotTargetsQuery.data)||!panelRouteForClient(client.server)){
+      setNotice(client.name+": autorização da renovação integrada indisponível. Atualize a página e confira o cadastro. Nenhum pedido enviado.");
+      return;
+    }
+    if(renewingBusy){
+      setNotice(client.name+": outra renovação está em andamento. Nenhum pedido duplicado enviado.");
+      return;
+    }
     const target=pilotTargetsQuery.data?.targets.find(item=>item.clientId===client.id
       &&item.expectedDueDate===client.due_date&&item.server===client.server);
     const overdueGeneral=isGeneralOverdueTarget(client,pilotTargetsQuery.data);
@@ -1854,8 +1860,12 @@ function Painel() {
           pilotPrepaid2={pilotTargetsQuery.data?.targets.some(t=>
             t.clientId===renewing.id&&t.server===renewing.server
             &&t.expectedDueDate===renewing.due_date&&t.kind==="prepaid2")===true}
+          feedback={notice}
           {...(isExternalTarget(renewing,pilotTargetsQuery.data)
-            ? { onConfirmPilot: (opts: { months: number; cost: number; paid: number; monthlyCost: number; monthlyPaid: number }) => confirmPanelPilot(renewing, opts) }
+            ? { onConfirmPilot: (opts: { months: number; cost: number; paid: number; monthlyCost: number; monthlyPaid: number; paymentConfirmed?: boolean }) => {
+                setNotice(null);
+                return confirmPanelPilot(renewing, opts);
+              } }
             : {})}
         />
       )}
@@ -2579,11 +2589,13 @@ function RenewDialog({
   onConfirmPilot,
   pilotPackage6,
   pilotPrepaid2,
+  feedback,
 }: {
   client: Client;
   pilotPackage6: boolean;
   pilotPrepaid2: boolean;
   saving: boolean;
+  feedback?: string|null;
   onCancel: () => void;
   onConfirm: (opts: {
     months: number;
@@ -2599,6 +2611,8 @@ function RenewDialog({
   const defaultCost = client.cost || client.prev_cost || SERVER_COSTS[client.server] || 0;
   const defaultPaid = pilotPrepaid2 ? 0 : client.paid || client.prev_paid || 0;
   const [paymentConfirmed, setPaymentConfirmed] = useState(false);
+  const [pilotClicked,setPilotClicked] = useState(false);
+  const [pilotSubmitting,setPilotSubmitting] = useState(false);
   const [months, setMonths] = useState(pilotPackage6 ? 6 :
     (client.paid===0&&client.financial_due_date===client.due_date ? 3 : 1));
   const [cost, setCost] = useState(String(defaultCost).replace(".", ","));
@@ -2613,6 +2627,29 @@ function RenewDialog({
   const { dueDate: newDue, financialDueDate } = renewalDates(client.due_date, validMonths ? effectiveMonths : 1);
   const displayedFinancialDue = pilotPrepaid2
     ? (client.financial_due_date ?? financialDueDate) : financialDueDate;
+  const pilotIssue =
+    !validMonths ? "Informe a quantidade de meses entre 1 e 120." :
+    (!pilotPrepaid2 && paidValue<=0) ? "Informe o valor recebido pelo pacote no campo Valor do pacote (por exemplo, 87,50)." :
+    (pilotPackage6 && (effectiveMonths!==6||paidValue!==150||monthlyCost!==6.5))
+      ? "Este piloto exige 6 meses, R$ 150,00 e custo mensal de R$ 6,50." :
+    (pilotPrepaid2 && (effectiveMonths!==1||paidValue!==0||monthlyCost!==6.5))
+      ? "Este ciclo já pago exige 1 mês técnico, sem novo recebimento." :
+    (!pilotPackage6 && effectiveMonths>1 && ![3,6,12].includes(effectiveMonths))
+      ? "A renovação integrada aceita pacotes de 3, 6 ou 12 meses." :
+    (!pilotPackage6 && effectiveMonths>1 && !paymentConfirmed)
+      ? "Marque a confirmação de que recebeu o valor integral e ainda não lançou esse pagamento na MaxFlix." :
+    null;
+  const submitPilot=async()=>{
+    setPilotClicked(true);
+    if(pilotIssue||saving||pilotSubmitting||!onConfirmPilot)return;
+    setPilotSubmitting(true);
+    try{
+      await onConfirmPilot({months:effectiveMonths,cost:totalCost,paid:paidValue,
+        monthlyCost,monthlyPaid,paymentConfirmed});
+    }finally{
+      setPilotSubmitting(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-background/80 p-4 backdrop-blur-sm">
@@ -2721,14 +2758,13 @@ function RenewDialog({
         </label>}
         {onConfirmPilot&&<div className="mt-4 rounded-xl bg-warn/10 p-3 text-xs text-warn ring-1 ring-warn/25">
           <p>Envia apenas 1 ciclo técnico ao Painel Recarga. O técnico usa a data confirmada pelo servidor, e a cobertura financeira segue o período contratado. Exige sua confirmação.</p>
-          <Button type="button" variant="outline" disabled={!validMonths||saving||(!pilotPrepaid2&&paidValue<=0)
-              ||(!pilotPackage6&&effectiveMonths>1&&(![3,6,12].includes(effectiveMonths)||!paymentConfirmed))
-              ||(pilotPackage6&&(effectiveMonths!==6||paidValue!==150||monthlyCost!==6.5))
-              ||(pilotPrepaid2&&(effectiveMonths!==1||paidValue!==0||monthlyCost!==6.5))}
-            onClick={()=>void onConfirmPilot({months:effectiveMonths,cost:totalCost,paid:paidValue,monthlyCost,monthlyPaid,paymentConfirmed})}
+          <Button type="button" variant="outline" disabled={saving||pilotSubmitting}
+            onClick={()=>void submitPilot()}
             className="mt-3 w-full rounded-xl text-warn ring-1 ring-warn/30">
-            Confirmar renovação no Painel Recarga
+            {saving||pilotSubmitting?"Validando renovação…":"Confirmar renovação no Painel Recarga"}
           </Button>
+          {pilotClicked&&pilotIssue&&<p role="alert" className="mt-3 text-sm font-semibold text-warn">{pilotIssue}</p>}
+          {pilotClicked&&!pilotIssue&&feedback&&<p role="alert" className="mt-3 text-sm font-semibold text-warn">{feedback}</p>}
         </div>}
         <div className="mt-5 flex gap-3">
           {!onConfirmPilot && <Button
