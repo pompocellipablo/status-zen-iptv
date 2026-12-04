@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/select";
 import { paginateClients } from "@/lib/client-pagination";
 import { visiblePanelJobs } from "@/lib/panel-job-visibility";
-import { PANEL_CHECKABLE_STATES, panelCheckBatch, readHiddenPanelJobIds, runPanelCheckBatch, type PanelCheckResult } from "@/lib/panel-job-monitoring";
+import { PANEL_CHECKABLE_STATES, panelCheckBatch, runPanelCheckBatch, type PanelCheckResult } from "@/lib/panel-job-monitoring";
 import { panelRouteForClient,HUMBERTO_OVERDUE_PILOT,broadOverdueEligible,generalZeroActiveEligible,rolloutRenewalIssue } from "@/lib/painel-recarga";
 import { defaultClientSortMode, sortClients, type ClientSortMode } from "@/lib/client-sort";
 import { MessageCircle, MoreHorizontal, RefreshCw, Search, Trash2 } from "lucide-react";
@@ -59,7 +59,6 @@ type ExternalJobRow={id:string;client_id:string|null;client_name:string;login:st
   state:string;external_order_id:string|null;expected_due_date:string;external_message:string|null;
   external_http_status:number|null;new_due_date:string;financial_due_date:string};
 type PanelPilotConfig={targets:PanelPilotTarget[];rolloutTargets:PanelRolloutTarget[];rolloutEnabled:boolean;generalEnabled:boolean;generalServers:string[];overdueTarget:typeof HUMBERTO_OVERDUE_PILOT|null;generalOverdueEnabled:boolean;generalZeroEnabled:boolean};
-const HIDDEN_PANEL_JOBS_KEY = "maxflix-hidden-panel-job-warnings";
 const ROLLOUT_CANARY_SERVERS=new Set(["Club","Five","Uniplay","UniP2P","Blade","Now","GF","Fast","All Play"]);
 // UX-only allowlist obtained once from the owner-authorized Edge Function.
 // The private backend validates the same list independently on every renewal.
@@ -201,8 +200,6 @@ function Painel() {
   const [renewingBusy, setRenewingBusy] = useState(false);
   const [checkingAll, setCheckingAll] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{checked:number;total:number}|null>(null);
-  const [hiddenJobIds, setHiddenJobIds] = useState<Set<string>>(() => new Set());
-  const [hiddenJobsReady, setHiddenJobsReady] = useState(false);
   const [showHiddenJobs, setShowHiddenJobs] = useState(false);
   const [financialsHidden, setFinancialsHidden] = useState(false);
   const [financialsReady, setFinancialsReady] = useState(false);
@@ -372,14 +369,8 @@ function Painel() {
     refetchOnWindowFocus:true,
     staleTime:10_000,
   });
-  useEffect(()=>{
-    if(dismissalsQuery.isSuccess){
-      setHiddenJobIds(new Set((dismissalsQuery.data??[]).map(row=>row.job_id)));
-      setHiddenJobsReady(true);
-    }else if(dismissalsQuery.isError){
-      setHiddenJobsReady(false);
-    }
-  },[dismissalsQuery.data,dismissalsQuery.isSuccess,dismissalsQuery.isError]);
+  const hiddenJobIds=useMemo(()=>new Set((dismissalsQuery.data??[]).map(row=>row.job_id)),[dismissalsQuery.data]);
+  const hiddenJobsReady=dismissalsQuery.isSuccess;
   const noticeDismissalMutation=useMutation({
     mutationFn:async(action:{kind:"delete"|"restore"|"restoreAll";jobId?:string})=>{
       const db=supabase as unknown as SupabaseClient;
@@ -398,7 +389,10 @@ function Painel() {
         if(error)throw error;
       }
     },
-    onSuccess:()=>void qc.invalidateQueries({queryKey:["panel-job-notice-dismissals"]}),
+    onSuccess:(_result,action)=>{
+      if(action.kind==="restoreAll")setShowHiddenJobs(false);
+      void qc.invalidateQueries({queryKey:["panel-job-notice-dismissals"]});
+    },
     onError:(error)=>setNotice("Não foi possível excluir/restaurar a notificação: "+
       (error instanceof Error?error.message:"tente novamente.")+
       " Nenhum pedido do Painel Recarga foi alterado."),
@@ -447,7 +441,7 @@ function Painel() {
     [allOutstandingExternalJobs, hiddenJobIds],
   );
   const outstandingExternalJobs = useMemo(
-    () => allOutstandingExternalJobs.filter(job => showHiddenJobs || !hiddenJobIds.has(job.id)),
+    () => allOutstandingExternalJobs.filter(job => showHiddenJobs ? hiddenJobIds.has(job.id) : !hiddenJobIds.has(job.id)),
     [allOutstandingExternalJobs, hiddenJobIds, showHiddenJobs],
   );
   const checkableExternalJobs = useMemo(
@@ -467,8 +461,7 @@ function Painel() {
 
   const hideExternalJob=(job:ExternalJobRow)=>{
     if(!hiddenJobsReady||renewingBusy||noticeDismissalMutation.isPending)return;
-    if((PANEL_CHECKABLE_STATES as readonly string[]).includes(job.state)
-      &&!window.confirm("Excluir este aviso? O pedido original e a proteção contra renovação duplicada serão mantidos."))return;
+    // One tap removes only the visible notice, never the provider order.
     noticeDismissalMutation.mutate({kind:"delete",jobId:job.id});
   };
   const restoreExternalJob=(id:string)=>{
@@ -478,7 +471,6 @@ function Painel() {
   const restoreAllExternalJobs=()=>{
     if(renewingBusy||noticeDismissalMutation.isPending)return;
     noticeDismissalMutation.mutate({kind:"restoreAll"});
-    setShowHiddenJobs(false);
   };
   const invalidate = () => qc.invalidateQueries({ queryKey: ["clients"] });
 
