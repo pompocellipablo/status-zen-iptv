@@ -1028,8 +1028,8 @@ describe("Batch pilot strict allowlist: a single setup for six providers",()=>{
     const pilot=screen.slice(screen.indexOf("const confirmPanelPilot=async"),
       screen.indexOf("const confirmRenew = async"));
     assert.ok(pilot.indexOf('mode:"preflight"')>=0);
-    assert.ok(pilot.indexOf('window.confirm(summary)')>pilot.indexOf('mode:"preflight"'));
-    assert.ok(pilot.indexOf('mode:"renew"')>pilot.indexOf('window.confirm(summary)'));
+    assert.ok(pilot.indexOf('await requestPanelApproval(summary)')>pilot.indexOf('mode:"preflight"'));
+    assert.ok(pilot.indexOf('mode:"renew"')>pilot.indexOf('await requestPanelApproval(summary)'));
   });
   it("keeps ordinary read-only preflight available to every client",()=>{
     const start=edge.indexOf('if(mode==="preflight"){');
