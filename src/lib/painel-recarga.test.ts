@@ -811,7 +811,7 @@ describe("Supervised pilot UI safety",()=>{
     assert.match(check,/mode:"check"/);
     assert.doesNotMatch(check,/confirm:true/);
     assert.match(check,/verifyExternalPilotJob=async/);
-    assert.match(screen,/queryKey:\["external-renewal-jobs"\],[\s\S]*?enabled:true/);
+    assert.match(screen,/queryKey:\["external-renewal-jobs",[\s\S]*?refetchOnWindowFocus:true/);
   });
 });
 
