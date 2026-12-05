@@ -1,3 +1,5 @@
+-- APPLIED MANUALLY to Lovable production on 05/12/2026.
+-- Reference only; not a migration. Do not reapply automatically.
 -- Keep provider notices visible after "Verificar andamento"/"Verificar todos"
 -- even when the exact original job becomes synced. Deleting a notice remains
 -- an explicit owner action in panel_job_notice_dismissals, not a job mutation.

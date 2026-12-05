@@ -99,7 +99,7 @@ describe("Persistent owner-only dismissal of Painel Recarga notices",()=>{
 });
 
 describe("Verificar todos nunca dispensa automaticamente avisos",()=>{
-  const sql=readFileSync(new URL("../../supabase/migrations/20261205083000_preserve_checked_panel_job_notices.sql",import.meta.url),"utf8");
+  const sql=readFileSync(new URL("../../docs/sql/painel-recarga-verified-notices-reference.sql",import.meta.url),"utf8");
   const ui=readFileSync(new URL("../routes/_authenticated/renovacoes.tsx",import.meta.url),"utf8");
   test("tracks original provider jobs in an owner-only database without changing them",()=>{
     assert.match(sql,/CREATE TABLE IF NOT EXISTS public\.panel_job_notice_checks/);
