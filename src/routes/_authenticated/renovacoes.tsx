@@ -1,5 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -423,18 +424,54 @@ function Painel() {
       " Nenhum pedido do Painel Recarga foi alterado."),
   });
 
-  const externalJobsQuery=useQuery({
-    queryKey:["external-renewal-jobs"],
-    enabled:true,
+  // The previous query excluded every synced job, so checking a pending order
+  // could silently make its notice disappear. Keep only VERIFIED / explicitly
+  // tracked synced jobs (not 190+ unrelated historical successes).
+  const checkedNoticesQuery=useQuery({
+    queryKey:["panel-job-notice-checks"],
     queryFn:async()=>{
-      const {data,error}=await supabase.from("external_renewal_jobs")
-        .select("id,client_id,client_name,login,server,state,created_at,external_message,external_order_id,expected_due_date,external_http_status,new_due_date,financial_due_date")
-        .neq("state","synced").order("created_at",{ascending:false}).limit(30);
+      const db=supabase as unknown as SupabaseClient;
+      const {data,error}=await db.from("panel_job_notice_checks").select("job_id");
       if(error)throw error;
-      return data??[];
+      return (data??[]) as {job_id:string}[];
+    },
+    refetchOnWindowFocus:true,
+    staleTime:10_000,
+  });
+  const externalJobsQuery=useQuery({
+    queryKey:["external-renewal-jobs",
+      (checkedNoticesQuery.data??[]).map(row=>row.job_id).sort().join(",")],
+    queryFn:async()=>{
+      const columns="id,client_id,client_name,login,server,state,created_at,external_message,external_order_id,expected_due_date,external_http_status,new_due_date,financial_due_date";
+      const pendingPromise=supabase.from("external_renewal_jobs").select(columns)
+        .neq("state","synced").order("created_at",{ascending:false}).limit(100);
+      const checkedIds=(checkedNoticesQuery.data??[]).map(row=>row.job_id);
+      const trackedPromise=checkedIds.length
+        ?supabase.from("external_renewal_jobs").select(columns).in("id",checkedIds)
+        :Promise.resolve({data:[],error:null});
+      const [pending,tracked]=await Promise.all([pendingPromise,trackedPromise]);
+      if(pending.error||tracked.error)
+        throw pending.error??tracked.error??Error("Histórico de pedidos indisponível.");
+      const byId=new Map([...pending.data??[],...tracked.data??[]].map(job=>[job.id,job]));
+      return [...byId.values()].sort((a,b)=>
+        String(b.created_at).localeCompare(String(a.created_at)));
     },
     refetchOnWindowFocus:true,
   });
+  // Persist the notice BEFORE any provider check. If the tracking write fails,
+  // don't check: an updated/synced job could otherwise disappear from the UI.
+  const keepCheckedNotices=async(jobs:readonly ExternalJobRow[])=>{
+    if(!checkedNoticesQuery.isSuccess)
+      throw Error("Histórico de verificações indisponível; nenhuma consulta enviada.");
+    if(jobs.length===0)return;
+    const db=supabase as unknown as SupabaseClient;
+    const {error}=await db.from("panel_job_notice_checks").upsert(
+      jobs.map(job=>({job_id:job.id})),
+      {onConflict:"job_id",ignoreDuplicates:true},
+    );
+    if(error)throw error;
+    await qc.invalidateQueries({queryKey:["panel-job-notice-checks"]});
+  };
 
   const settingsQuery = useQuery({
     queryKey: ["settings"],
@@ -470,8 +507,10 @@ function Painel() {
     [allOutstandingExternalJobs, hiddenJobIds, showHiddenJobs],
   );
   const checkableExternalJobs = useMemo(
-    () => panelCheckBatch(allOutstandingExternalJobs.filter(job => !hiddenJobIds.has(job.id))),
-    [allOutstandingExternalJobs, hiddenJobIds],
+    () => checkedNoticesQuery.isSuccess
+      ?panelCheckBatch(allOutstandingExternalJobs.filter(job=>!hiddenJobIds.has(job.id)))
+      :[],
+    [allOutstandingExternalJobs,hiddenJobIds,checkedNoticesQuery.isSuccess],
   );
   const showPanelMonitor = (
     PANEL_PILOT_UI_ENABLED || pilotTargetsQuery.data?.rolloutEnabled ||
@@ -479,6 +518,7 @@ function Painel() {
   ) && (
     externalJobsQuery.isLoading || externalJobsQuery.isError ||
     dismissalsQuery.isLoading || dismissalsQuery.isError ||
+    checkedNoticesQuery.isLoading || checkedNoticesQuery.isError ||
     clientsQuery.isLoading || clientsQuery.isError ||
     outstandingExternalJobs.length > 0 ||
     (showHiddenJobs && hiddenOutstandingJobs.length > 0)
@@ -872,11 +912,14 @@ function Painel() {
     }
     setRenewingBusy(true);
     try{
+      await keepCheckedNotices([job]);
       const result=await checkExternalPilotJob(job);
       setNotice(job.client_name+": "+result.message);
       await refreshAfterExternalCheck(result.renewed);
-    }catch{
-      setNotice("Não foi possível confirmar o pedido externo. Não inicie outra renovação: confira a fila.");
+    }catch(error){
+      setNotice("Não foi possível concluir a verificação de "+job.client_name+": "+
+        (error instanceof Error?error.message:"Confira o histórico.")+
+        " Não envie outra renovação.");
     }finally{setRenewingBusy(false);}
   };
 
@@ -888,6 +931,8 @@ function Painel() {
     setCheckingAll(true);
     setBatchProgress({checked:0,total:snapshot.length});
     try{
+      // All warnings survive the batch, even if individual jobs move to synced.
+      await keepCheckedNotices(snapshot);
       const summary=await runPanelCheckBatch(snapshot,async job=>{
         try{return await checkExternalPilotJob(job);}
         finally{await qc.invalidateQueries({queryKey:["external-renewal-jobs"]});}
@@ -900,8 +945,10 @@ function Painel() {
         ]);
       }
       setNotice(`Verificação concluída: ${summary.confirmed} confirmado(s), ${summary.pending} pendente(s), ${summary.failed} falha(s).`);
-    }catch{
-      setNotice("A verificação em lote foi interrompida. Não inicie outra renovação sem conferir a fila.");
+    }catch(error){
+      setNotice("A verificação em lote foi interrompida: "+
+        (error instanceof Error?error.message:"Confira os pedidos.")+
+        " Não inicie outra renovação sem conferir a fila.");
     }finally{
       setBatchProgress(null);
       setCheckingAll(false);
@@ -1508,6 +1555,7 @@ function Painel() {
           </div>
           {externalJobsQuery.isError&&<p className="mt-2 text-danger">Histórico externo indisponível. Consulte o painel antes de qualquer nova renovação.</p>}
           {dismissalsQuery.isError&&<p className="mt-2 text-danger">Não foi possível carregar as notificações excluídas. A exclusão está temporariamente indisponível.</p>}
+          {checkedNoticesQuery.isError&&<p className="mt-2 text-danger">Não foi possível preservar o histórico das verificações; os botões de consulta estão temporariamente desabilitados para evitar sumiço dos avisos.</p>}
           {externalJobsQuery.isLoading&&<p className="mt-2 text-mist">Verificando pedidos…</p>}
           {!externalJobsQuery.isLoading&&outstandingExternalJobs.length===0&&<p className="mt-3 text-xs text-mist">Nenhum aviso ativo no momento.</p>}
           <div className="mt-2 space-y-2">
@@ -1528,7 +1576,7 @@ function Painel() {
               {job.external_message&&<p className="mt-1 text-xs text-warn">{job.external_message}</p>}
               {job.external_order_id&&<p className="mt-1 text-xs text-mist">Pedido Painel Recarga: {job.external_order_id}</p>}
               {(PANEL_CHECKABLE_STATES as readonly string[]).includes(job.state)&&
-                <button type="button" disabled={renewingBusy||!job.client_id}
+                <button type="button" disabled={renewingBusy||!job.client_id||!checkedNoticesQuery.isSuccess}
                   onClick={()=>void verifyExternalPilotJob(job)}
                   className="mt-2 min-h-9 rounded-lg bg-panel2 px-3 text-xs font-semibold text-cyan ring-1 ring-line disabled:opacity-40">
                   {checkingAll?"Verificação em lote…":renewingBusy?"Verificando…":"Verificar andamento (mesma chave)"}
@@ -1550,6 +1598,9 @@ function Painel() {
                 </button>}
               {job.state==="needs_review"&&job.external_message!=="O vencimento anterior informado pelo painel difere da MaxFlix. Revise antes de atualizar."
                 &&<p className="mt-2 text-xs text-warn">Este pedido requer conciliação específica; não envie outra renovação.</p>}
+              {job.state==="synced"&&<p className="mt-2 text-xs text-ok">
+                Pedido confirmado e sincronizado. Este aviso permanece até você clicar em Excluir.
+              </p>}
               {job.state==="cancelled"&&<p className="mt-2 text-xs text-warn">
                 Cancelamento registrado. Renove diretamente no servidor, confira a data e use "Registrar renovação manual" no cliente.
               </p>}
@@ -1888,7 +1939,10 @@ function Painel() {
           client={renewing}
           saving={renewingBusy}
           onCancel={() => setRenewing(null)}
-          onConfirm={(opts) => confirmRenew(renewing, opts)}
+          onConfirm={(opts) => {
+            setNotice(null);
+            return confirmRenew(renewing, opts);
+          }}
           pilotPackage6={pilotTargetsQuery.data?.targets.some(t=>
             t.clientId===renewing.id&&t.server===renewing.server
             &&t.expectedDueDate===renewing.due_date&&t.kind==="package6")===true}
@@ -1905,7 +1959,7 @@ function Painel() {
         />
       )}
 
-      {panelApprovalSummary!==null&&<div className="fixed inset-0 z-[90] overflow-y-auto bg-background/90 p-4 backdrop-blur-sm">
+      {panelApprovalSummary!==null&&createPortal(<div className="fixed inset-0 z-[110] overflow-y-auto overscroll-contain bg-background/90 p-4 backdrop-blur-sm">
         <section role="dialog" aria-modal="true" aria-labelledby="panel-approval-title"
           className="mx-auto my-10 max-w-lg rounded-2xl bg-panel2 p-5 shadow-xl ring-1 ring-cyan/35">
           <h2 id="panel-approval-title" className="font-display text-lg font-semibold text-frost">
@@ -1930,7 +1984,7 @@ function Painel() {
             </Button>
           </div>
         </section>
-      </div>}
+      </div>,document.body)}
 
       {reviewJob && <PreviousDueReviewDialog key={reviewJob.id}
         job={reviewJob} saving={renewingBusy}
@@ -2680,6 +2734,36 @@ function RenewDialog({
   const [cost, setCost] = useState(String(defaultCost).replace(".", ","));
   const [paid, setPaid] = useState(String(defaultPaid).replace(".", ","));
 
+  // iOS and mobile browsers otherwise scroll the underlying customer list
+  // while a renewal modal is open. Preserve its exact scroll position.
+  useEffect(()=>{
+    const body=document.body;
+    const html=document.documentElement;
+    const y=window.scrollY;
+    const before={
+      htmlOverflow:html.style.overflow,bodyOverflow:body.style.overflow,
+      position:body.style.position,top:body.style.top,
+      left:body.style.left,right:body.style.right,width:body.style.width,
+    };
+    html.style.overflow="hidden";
+    body.style.overflow="hidden";
+    body.style.position="fixed";
+    body.style.top=`-${y}px`;
+    body.style.left="0";
+    body.style.right="0";
+    body.style.width="100%";
+    return ()=>{
+      html.style.overflow=before.htmlOverflow;
+      body.style.overflow=before.bodyOverflow;
+      body.style.position=before.position;
+      body.style.top=before.top;
+      body.style.left=before.left;
+      body.style.right=before.right;
+      body.style.width=before.width;
+      window.scrollTo(0,y);
+    };
+  },[]);
+
   const monthlyCost = pilotPrepaid2 ? 6.5 : num(cost);
   const paidValue = pilotPrepaid2 ? 0 : num(paid);
   const effectiveMonths = pilotPrepaid2 ? 1 : months;
@@ -2713,10 +2797,11 @@ function RenewDialog({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-background/80 p-4 backdrop-blur-sm">
-      <section className="mx-auto mt-10 max-w-md rounded-2xl bg-panel2/90 p-6 ring-1 ring-line">
-        <h2 className="font-display text-xl font-semibold">Renovar {client.name}</h2>
+  return createPortal(
+    <div className="fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto overscroll-contain bg-background/85 p-3 pb-[env(safe-area-inset-bottom)] pt-4 backdrop-blur-sm sm:p-6">
+      <section role="dialog" aria-modal="true" aria-labelledby="renew-modal-title"
+        className="my-auto max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto overscroll-contain rounded-2xl bg-panel2 p-5 shadow-2xl ring-1 ring-line sm:p-6">
+        <h2 id="renew-modal-title" className="font-display text-xl font-semibold">Renovar {client.name}</h2>
         {pilotPackage6&&<p className="mt-2 text-xs font-semibold text-cyan">
           PILOTO EXCLUSIVO: 6 meses, R$ 150,00, apenas 1 ciclo técnico no Five.
         </p>}
@@ -2828,6 +2913,11 @@ function RenewDialog({
           {pilotClicked&&pilotIssue&&<p role="alert" className="mt-3 text-sm font-semibold text-warn">{pilotIssue}</p>}
           {pilotClicked&&!pilotIssue&&feedback&&<p role="alert" className="mt-3 text-sm font-semibold text-warn">{feedback}</p>}
         </div>}
+        {!onConfirmPilot&&feedback&&
+          <p role="alert" className="mt-3 rounded-lg bg-warn/10 p-3 text-sm font-semibold text-warn ring-1 ring-warn/30">
+            {feedback}
+          </p>}
+        {saving&&<p role="status" className="mt-3 text-xs text-cyan">Processando a renovação; não clique novamente.</p>}
         <div className="mt-5 flex gap-3">
           {!onConfirmPilot && <Button
             type="button"
@@ -2849,7 +2939,8 @@ function RenewDialog({
             Cancelar
           </Button>
         </div>
-      </section>
-    </div>
+       </section>
+    </div>,
+    document.body,
   );
 }
