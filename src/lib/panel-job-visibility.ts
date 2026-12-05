@@ -10,19 +10,16 @@ export type ClientForPanelVisibility = {
 };
 
 /**
- * Keep the original cancellation for audit, but remove its warning from the
- * operational list once the linked client's due date has moved beyond the
- * date of the cancelled attempt (as happens after manual registration).
- * Unresolved cancellations and all other non-synced states remain visible.
+ * Never automatically remove an external order notice just because the
+ * linked client was renewed manually or the provider returned a new state.
+ * The owner explicitly dismisses individual notices in a separate,
+ * persistent database table; this helper cannot hide one.
+ *
+ * The original job and idempotency key remain untouched for audit/checks.
  */
 export function visiblePanelJobs<T extends PanelJobForVisibility>(
   jobs: readonly T[],
-  clients: readonly ClientForPanelVisibility[],
+  _clients: readonly ClientForPanelVisibility[],
 ): T[] {
-  const dueByClientId = new Map(clients.map((c) => [c.id, c.due_date]));
-  return jobs.filter((job) => {
-    if (job.state !== "cancelled") return true;
-    const currentDue = job.client_id ? dueByClientId.get(job.client_id) : undefined;
-    return !currentDue || currentDue <= job.expected_due_date;
-  });
+  return [...jobs];
 }

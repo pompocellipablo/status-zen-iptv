@@ -97,3 +97,51 @@ describe("Persistent owner-only dismissal of Painel Recarga notices",()=>{
     assert.doesNotMatch(ui,/from\("external_renewal_jobs"\)\.delete/);
   });
 });
+
+describe("Verificar todos nunca dispensa automaticamente avisos",()=>{
+  const sql=readFileSync(new URL("../../supabase/migrations/20261205083000_preserve_checked_panel_job_notices.sql",import.meta.url),"utf8");
+  const ui=readFileSync(new URL("../routes/_authenticated/renovacoes.tsx",import.meta.url),"utf8");
+  test("tracks original provider jobs in an owner-only database without changing them",()=>{
+    assert.match(sql,/CREATE TABLE IF NOT EXISTS public\.panel_job_notice_checks/);
+    assert.match(sql,/job_id uuid PRIMARY KEY REFERENCES public\.external_renewal_jobs\(id\)/);
+    assert.match(sql,/ENABLE ROW LEVEL SECURITY/);
+    assert.match(sql,/auth\.uid\(\)/);
+    assert.match(sql,/REVOKE ALL .* FROM anon/);
+    assert.doesNotMatch(sql,/UPDATE public\.external_renewal_jobs/);
+    assert.doesNotMatch(sql,/UPDATE public\.clients/);
+    assert.doesNotMatch(sql,/DELETE FROM public\.external_renewal_jobs/);
+  });
+  test("restores four previously hidden synced notices from the Dec 5 batch",()=>{
+    for(const id of [
+      "96b8f82f-9974-4c21-bae1-d1fa289ddf90",
+      "9cb5d135-a35d-40c6-a066-5c9a15151eac",
+      "8a0289bc-ef08-4802-9a0d-c8e099554eac",
+      "0698a380-da8f-40f6-a815-863c485a905a",
+    ])assert.ok(sql.includes(id));
+    assert.match(sql,/AND j\.state='synced'/);
+    assert.match(sql,/ON CONFLICT\(job_id\) DO NOTHING/);
+  });
+  test("stores notices before checking and reads tracked synced jobs in addition to pending",()=>{
+    assert.match(ui,/queryKey:\["panel-job-notice-checks"\]/);
+    assert.match(ui,/db\.from\("panel_job_notice_checks"\)\.upsert/);
+    assert.match(ui,/await keepCheckedNotices\(snapshot\)/);
+    assert.match(ui,/await keepCheckedNotices\(\[job\]\)/);
+    assert.match(ui,/\.neq\("state","synced"\)/);
+    assert.match(ui,/\.in\("id",checkedIds\)/);
+    assert.match(ui,/Pedido confirmado e sincronizado\. Este aviso permanece até você clicar em Excluir/);
+    assert.match(ui,/job\.state==="synced"/);
+    assert.match(ui,/noticeDismissalMutation\.mutate\(\{kind:"delete",jobId:job\.id\}\)/);
+    assert.doesNotMatch(ui,/from\("external_renewal_jobs"\)\.delete/);
+  });
+  test("modal locks scrolling and renders manual-renewal errors where the user can see them",()=>{
+    assert.match(ui,/import \{ createPortal \} from "react-dom"/);
+    assert.match(ui,/body\.style\.position="fixed"/);
+    assert.match(ui,/html\.style\.overflow="hidden"/);
+    assert.match(ui,/window\.scrollTo\(0,y\)/);
+    assert.match(ui,/return createPortal\(/);
+    assert.match(ui,/aria-modal="true" aria-labelledby="renew-modal-title"/);
+    assert.match(ui,/!onConfirmPilot&&feedback&&/);
+    assert.match(ui,/role="alert"/);
+    assert.match(ui,/Processando a renovação; não clique novamente/);
+  });
+});

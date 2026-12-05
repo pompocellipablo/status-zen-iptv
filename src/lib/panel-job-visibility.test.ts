@@ -1,26 +1,27 @@
-import { describe, test } from 'node:test';
-import assert from 'node:assert/strict';
-import { visiblePanelJobs } from './panel-job-visibility.ts';
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { visiblePanelJobs } from "./panel-job-visibility.ts";
 
-const cancelled = { id: 'order-1', client_id: 'client-1', expected_due_date: '2026-11-15', state: 'cancelled' };
+const cancelled = { id: "order-1", client_id: "client-1", expected_due_date: "2026-11-15", state: "cancelled" };
 
-describe('Painel Recarga operational warnings', () => {
-  test('keeps a cancelled order visible until the manual renewal is recorded in MaxFlix', () => {
-    assert.deepEqual(visiblePanelJobs([cancelled], [{ id: 'client-1', due_date: '2026-11-15' }]), [cancelled]);
+describe("Painel Recarga: owner chooses which notifications to remove", () => {
+  test("keeps cancelled order visible even after a manual renewal changes client due date", () => {
+    assert.deepEqual(visiblePanelJobs([cancelled], [{ id: "client-1", due_date: "2026-12-15" }]), [cancelled]);
   });
-  test('hides a cancelled warning after the same client has a later due date', () => {
-    assert.deepEqual(visiblePanelJobs([cancelled], [{ id: 'client-1', due_date: '2026-12-15' }]), []);
+  test("keeps uncertain, waiting and needs_review jobs regardless of client date", () => {
+    const jobs=["uncertain","waiting","needs_review"].map((state,index)=>({
+      ...cancelled,id:"job-"+index,state,
+    }));
+    assert.deepEqual(visiblePanelJobs(jobs,[{id:"client-1",due_date:"2027-01-15"}]),jobs);
   });
-  test('never hides an unresolved provider order just because the client date changed', () => {
-    const review = { ...cancelled, id: 'order-2', state: 'needs_review' };
-    assert.deepEqual(visiblePanelJobs([review], [{ id: 'client-1', due_date: '2026-12-15' }]), [review]);
+  test("keeps a synced job in the notice queue when it was checked previously", () => {
+    const synced={...cancelled,state:"synced"};
+    assert.deepEqual(visiblePanelJobs([synced],[{id:"client-1",due_date:"2026-12-15"}]),[synced]);
   });
-  test('does not hide an unlinked or unknown cancelled job', () => {
-    const unknown = { ...cancelled, client_id: null };
-    assert.deepEqual(visiblePanelJobs([unknown, cancelled], [{ id: 'client-2', due_date: '2026-12-15' }]), [unknown, cancelled]);
-  });
-  test('only hides the older cancelled attempt, not the newer one for the same client', () => {
-    const newer = { ...cancelled, id: 'order-3', expected_due_date: '2026-12-15' };
-    assert.deepEqual(visiblePanelJobs([cancelled, newer], [{ id: 'client-1', due_date: '2026-12-15' }]), [newer]);
+  test("does not hide unlinked or older jobs, or mutate the original array",()=>{
+    const jobs=[cancelled,{...cancelled,id:"another",client_id:null}];
+    const visible=visiblePanelJobs(jobs,[{id:"client-1",due_date:"2026-12-15"}]);
+    assert.deepEqual(visible,jobs);
+    assert.notEqual(visible,jobs);
   });
 });
